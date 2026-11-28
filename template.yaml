@@ -219,6 +219,91 @@ Resources:
             Path: /sync/events
             Method: POST
 
+    StaffUserPool:
+    Type: AWS::Cognito::UserPool
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserPoolName: !Sub 'hospital-queue-staff-${Environment}'
+      UsernameAttributes:
+        - email
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 10
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+
+  StaffUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub 'hospital-queue-web-${Environment}'
+      UserPoolId: !Ref StaffUserPool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      TokenValidityUnits:
+        IdToken: hours
+        AccessToken: hours
+        RefreshToken: hours
+      IdTokenValidity: 1
+      AccessTokenValidity: 1
+      RefreshTokenValidity: 12
+
+  ReceptionGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: RECEPTION
+      UserPoolId: !Ref StaffUserPool
+
+  CashierGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: CASHIER
+      UserPoolId: !Ref StaffUserPool
+
+  VerificationGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: VERIFICATION
+      UserPoolId: !Ref StaffUserPool
+
+  ClinicianGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: CLINICIAN
+      UserPoolId: !Ref StaffUserPool
+
+  SupervisorGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: SUPERVISOR
+      UserPoolId: !Ref StaffUserPool
+
+  PatientLookupFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'hospital-queue-patient-lookup-${Environment}'
+      CodeUri: backend/lambdas/patient-lookup/
+      Handler: index.handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref EncountersTable
+      Events:
+        PatientLookupAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /status/lookup
+            Method: POST
+            Auth:
+              Authorizer: NONE
+
 Outputs:
   APIEndpoint:
     Value: !Sub "https://${HospitalQueueAPI}.execute-api.${AWS::Region}.amazonaws.com/${Environment}"
@@ -228,3 +313,10 @@ Outputs:
     Value: !Ref EventsTable
   AuditTable:
     Value: !Ref AuditEventsTable
+      StaffUserPoolId:
+    Description: Cognito user pool for staff
+    Value: !Ref StaffUserPool
+
+  StaffUserPoolClientId:
+    Description: Cognito app client used by the web app
+    Value: !Ref StaffUserPoolClient
