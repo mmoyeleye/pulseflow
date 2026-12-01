@@ -1,17 +1,24 @@
-const AWS = require('aws-sdk');
+const { authorize } = require("./auth");
+const AWS = require("aws-sdk");
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
 const TABLE = process.env.ENCOUNTERS_TABLE;
 const MINUTES_PER_PATIENT = 10;
 
 const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type,Authorization',
-  'Content-Type': 'application/json'
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type,Authorization",
+  "Content-Type": "application/json",
 };
 
-const today = () => new Date().toISOString().split('T')[0];
+const respond = (statusCode, body) => ({
+  statusCode,
+  headers: corsHeaders,
+  body: JSON.stringify(body),
+});
+
+const today = () => new Date().toISOString().split("T")[0];
 
 // Every waiting patient for a date, in priority order (emergency first, then FIFO).
 // Reads all pages and keeps only CHECKED_IN patients: CALLED and COMPLETED ones stay in the
@@ -20,23 +27,31 @@ async function fetchWaiting(date) {
   const items = [];
   let lastKey;
   do {
-    const res = await dynamodb.query({
-      TableName: TABLE,
-      IndexName: 'GSI1',
-      KeyConditionExpression: 'GSI1PK = :pk',
-      ExpressionAttributeValues: { ':pk': `DEPT#GOPD#DATE#${date}#QUEUE` },
-      ScanIndexForward: true,
-      ExclusiveStartKey: lastKey
-    }).promise();
+    const res = await dynamodb
+      .query({
+        TableName: TABLE,
+        IndexName: "GSI1",
+        KeyConditionExpression: "GSI1PK = :pk",
+        ExpressionAttributeValues: { ":pk": `DEPT#GOPD#DATE#${date}#QUEUE` },
+        ScanIndexForward: true,
+        ExclusiveStartKey: lastKey,
+      })
+      .promise();
     items.push(...res.Items);
     lastKey = res.LastEvaluatedKey;
   } while (lastKey);
 
-  return items.filter((item) => item.status === 'CHECKED_IN');
+  return items.filter((item) => item.status === "CHECKED_IN");
 }
 
-exports.handler = async () => {
+exports.handler = async (event) => {
   try {
+    const auth = authorize(
+      event,
+      ["RECEPTION", "CASHIER", "VERIFICATION", "CLINICIAN"],
+      respond,
+    );
+    if (auth.error) return auth.error;
     const date = today();
     const waiting = await fetchWaiting(date);
 
@@ -51,7 +66,7 @@ exports.handler = async () => {
       currentStage: item.currentStage,
       status: item.status,
       position: idx + 1,
-      estimatedWaitMinutes: idx * MINUTES_PER_PATIENT
+      estimatedWaitMinutes: idx * MINUTES_PER_PATIENT,
     }));
 
     return {
@@ -59,19 +74,19 @@ exports.handler = async () => {
       headers: corsHeaders,
       body: JSON.stringify({
         success: true,
-        department: 'GOPD',
+        department: "GOPD",
         date,
         queueLength: queue.length,
         queue,
-        message: `Queue contains ${queue.length} waiting patients`
-      })
+        message: `Queue contains ${queue.length} waiting patients`,
+      }),
     };
   } catch (error) {
-    console.error('Error in GetQueue:', error);
+    console.error("Error in GetQueue:", error);
     return {
       statusCode: 500,
       headers: corsHeaders,
-      body: JSON.stringify({ error: 'INTERNAL_ERROR', message: error.message })
+      body: JSON.stringify({ error: "INTERNAL_ERROR", message: error.message }),
     };
   }
 };
