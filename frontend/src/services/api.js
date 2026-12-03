@@ -38,10 +38,18 @@ async function request(path, options = {}) {
   return data;
 }
 
+// Old signature, kept so nothing else breaks
 export const checkIn = (name, phone, patientType) =>
   request("/checkin", {
     method: "POST",
     body: JSON.stringify({ name, phone, patientType }),
+  });
+
+// Reception: a visit for an existing file (cardNumber) or a walk-in (name + phone)
+export const checkInVisit = (payload) =>
+  request("/checkin", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 
 export const getQueue = (dept = "GOPD") => request("/queue/" + dept);
@@ -58,10 +66,18 @@ export const updatePatientStatus = (patientId, version, status) =>
     body: JSON.stringify({ expectedVersion: version, status }),
   });
 
-// Public: no token. Patients identify themselves with card number + phone.
-export const lookupStatus = (cardNumber, phone) =>
+// Public: the card number is all a patient needs to see their place in the queue
+export const lookupStatus = (cardNumber) =>
   request("/status/lookup", {
     method: "POST",
     auth: false,
-    body: JSON.stringify({ cardNumber, phone }),
+    body: JSON.stringify({ cardNumber }),
+  });
+
+// Public: a patient opens their own file and gets a card number
+export const registerSelf = (name, phone) =>
+  request("/register", {
+    method: "POST",
+    auth: false,
+    body: JSON.stringify({ name, phone }),
   });

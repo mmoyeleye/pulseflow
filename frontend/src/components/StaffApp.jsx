@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 import { getSession, signOut, hasRole } from "../services/auth";
 import { QueueProvider } from "../context/QueueContext";
 import LoginScreen from "./LoginScreen";
-import CheckInForm from "./CheckInForm";
+import ReceptionCheckIn from "./ReceptionCheckIn";
 import StaffDashboard from "./StaffDashboard";
 
 const TABS = [
-  { key: "checkin", label: "Register patient", roles: ["RECEPTION"] },
+  { key: "checkin", label: "Register visit", roles: ["RECEPTION"] },
   { key: "queue", label: "Queue", roles: ["CLINICIAN"] },
   { key: "payments", label: "Payments", roles: ["CASHIER"] },
 ];
@@ -29,23 +29,10 @@ export default function StaffApp() {
   return (
     <QueueProvider dept="GOPD">
       <div className="app">
-        <header
-          style={{
-            display: "flex",
-            gap: 8,
-            alignItems: "center",
-            padding: 12,
-            flexWrap: "wrap",
-          }}
-        >
+        <header style={{ display: "flex", gap: 8, alignItems: "center", padding: 12, flexWrap: "wrap" }}>
           {tabs.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => setTab(t.key)}
-              style={{
-                fontWeight: active && active.key === t.key ? "bold" : "normal",
-              }}
-            >
+            <button key={t.key} onClick={() => setTab(t.key)}
+              style={{ fontWeight: active && active.key === t.key ? "bold" : "normal" }}>
               {t.label}
             </button>
           ))}
@@ -53,14 +40,10 @@ export default function StaffApp() {
           <button onClick={signOut}>Sign out</button>
         </header>
         <main className="page-content">
-          {!active && (
-            <p>Your account has no role yet. Ask a supervisor to assign one.</p>
-          )}
-          {active && active.key === "checkin" && <CheckInForm />}
+          {!active && <p>Your account has no role yet. Ask a supervisor to assign one.</p>}
+          {active && active.key === "checkin" && <ReceptionCheckIn />}
           {active && active.key === "queue" && <StaffDashboard />}
-          {active && active.key === "payments" && (
-            <p>Payments are coming in the next phase.</p>
-          )}
+          {active && active.key === "payments" && <p>Payments are coming in the next phase.</p>}
         </main>
       </div>
     </QueueProvider>

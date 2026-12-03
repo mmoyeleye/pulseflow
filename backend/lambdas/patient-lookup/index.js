@@ -1,143 +1,116 @@
 const AWS = require("aws-sdk");
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
-const TABLE = process.env.ENCOUNTERS_TABLE;
+const ENCOUNTERS_TABLE = process.env.ENCOUNTERS_TABLE;
 const DEPT = "GOPD";
 const MINUTES_PER_PATIENT = 10;
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type,Authorization",
-  "Content-Type": "application/json",
-};
+const CARD_RE = /^GOPD-[A-Z0-9]{6}$/;
 
 const respond = (statusCode, body) => ({
   statusCode,
-  headers: corsHeaders,
+  headers: {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Content-Type,Authorization",
+    "Content-Type": "application/json",
+  },
   body: JSON.stringify(body),
 });
-const today = () => new Date().toISOString().split("T")[0];
 
-function normalizePhone(raw) {
-  if (typeof raw !== "string") return null;
-  const digits = raw.replace(/[\s\-()]/g, "");
-  const match = digits.match(/^(?:\+?234|0)([789][01]\d{8})$/);
-  return match ? "0" + match[1] : null;
-}
+const notFound = () =>
+  respond(404, {
+    error: "NOT_FOUND",
+    message: "We could not find a match for that card number.",
+  });
 
-async function fetchWaiting(date) {
+async function fetchWaiting(today) {
   const items = [];
-  let lastKey;
+  let startKey;
   do {
     const res = await dynamodb
       .query({
-        TableName: TABLE,
+        TableName: ENCOUNTERS_TABLE,
         IndexName: "GSI1",
         KeyConditionExpression: "GSI1PK = :pk",
-        ExpressionAttributeValues: { ":pk": `DEPT#${DEPT}#DATE#${date}#QUEUE` },
-        ScanIndexForward: true,
-        ExclusiveStartKey: lastKey,
+        FilterExpression: "#st = :s",
+        ExpressionAttributeNames: { "#st": "status" },
+        ExpressionAttributeValues: {
+          ":pk": `DEPT#${DEPT}#DATE#${today}#QUEUE`,
+          ":s": "CHECKED_IN",
+        },
+        ExclusiveStartKey: startKey,
       })
       .promise();
     items.push(...res.Items);
-    lastKey = res.LastEvaluatedKey;
-  } while (lastKey);
-  return items.filter((item) => item.status === "CHECKED_IN");
+    startKey = res.LastEvaluatedKey;
+  } while (startKey);
+  return items;
 }
 
+// Public. The card number is the only thing needed, and the answer carries no
+// personal details: no name, no phone number, only queue information.
 exports.handler = async (event) => {
   try {
     let body;
     try {
       body = JSON.parse(event.body || "{}");
     } catch (e) {
-      return respond(400, {
-        error: "INVALID_JSON",
-        message: "Request body must be valid JSON",
-      });
+      return respond(400, { error: "INVALID_JSON", message: "Request body must be valid JSON" });
     }
 
-    // One answer for every failure, so this endpoint cannot be used to probe for valid cards
-    const notFound = () =>
-      respond(404, {
-        error: "NOT_FOUND",
-        message:
-          "No matching patient found. Check the card number and phone number.",
-      });
-
-    const phone = normalizePhone(body.phone);
-    const cardNumber =
-      typeof body.cardNumber === "string"
-        ? body.cardNumber.trim().toUpperCase()
-        : "";
-    if (!phone || !/^GOPD-[A-Z0-9]{6}$/.test(cardNumber)) return notFound();
+    const card =
+      typeof body.cardNumber === "string" ? body.cardNumber.trim().toUpperCase() : "";
+    if (!CARD_RE.test(card)) return notFound();
 
     const profileRes = await dynamodb
       .get({
-        TableName: TABLE,
-        Key: { PK: `PROFILE#${phone}`, SK: "PROFILE" },
+        TableName: ENCOUNTERS_TABLE,
+        Key: { PK: `CARD#${card}`, SK: "PROFILE" },
       })
       .promise();
     const profile = profileRes.Item;
-    if (!profile || profile.cardNumber !== cardNumber) return notFound();
+    if (!profile) return notFound();
 
-    const date = today();
-    const visits = await dynamodb
+    const today = new Date().toISOString().split("T")[0];
+    const visitRes = await dynamodb
       .query({
-        TableName: TABLE,
+        TableName: ENCOUNTERS_TABLE,
         KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
         ExpressionAttributeValues: {
-          ":pk": `DEPT#${DEPT}#DATE#${date}`,
+          ":pk": `DEPT#${DEPT}#DATE#${today}`,
           ":sk": `PATIENT#${profile.patientId}#`,
         },
+        ScanIndexForward: false,
+        Limit: 1,
       })
       .promise();
+    const visit = visitRes.Items && visitRes.Items[0];
 
-    if (visits.Items.length === 0) {
-      return respond(200, {
-        cardNumber,
-        name: profile.displayName,
-        status: "NOT_CHECKED_IN",
-        position: null,
-        estimatedWaitMinutes: 0,
-        message: "You have not checked in today.",
-      });
+    if (!visit) {
+      return respond(200, { cardNumber: card, status: "NOT_CHECKED_IN" });
     }
 
-    const visit = visits.Items.sort((a, b) =>
-      String(b.createdAt).localeCompare(String(a.createdAt)),
-    )[0];
-
     let position = null;
-    let estimatedWaitMinutes = 0;
+    let estimatedWaitMinutes = null;
     if (visit.status === "CHECKED_IN") {
-      const waiting = await fetchWaiting(date);
-      const idx = waiting.findIndex(
-        (item) => item.patientId === profile.patientId,
-      );
-      if (idx >= 0) {
-        position = idx + 1;
-        estimatedWaitMinutes = idx * MINUTES_PER_PATIENT;
+      const waiting = await fetchWaiting(today);
+      waiting.sort((a, b) => (a.GSI1SK < b.GSI1SK ? -1 : a.GSI1SK > b.GSI1SK ? 1 : 0));
+      const index = waiting.findIndex((w) => w.patientId === visit.patientId);
+      if (index >= 0) {
+        position = index + 1;
+        estimatedWaitMinutes = index * MINUTES_PER_PATIENT;
       }
     }
 
-    // Deliberately no phone number in the response
     return respond(200, {
-      cardNumber,
-      name: visit.displayName,
-      queueNumber: visit.queueNumber,
+      cardNumber: card,
       status: visit.status,
       currentStage: visit.currentStage,
+      queueNumber: visit.queueNumber,
       position,
       estimatedWaitMinutes,
-      message: "Status retrieved",
     });
   } catch (error) {
     console.error("Error in PatientLookup Lambda:", error);
-    return respond(500, {
-      error: "INTERNAL_ERROR",
-      message: "Could not retrieve status, please try again",
-    });
+    return respond(500, { error: "INTERNAL_ERROR", message: "Lookup failed, please try again" });
   }
 };
