@@ -44,11 +44,12 @@ function normalizeName(raw) {
 
 exports.handler = async (event) => {
   try {
+    const auth = authorize(event, ["RECEPTION"], respond);
+    if (auth.error) return auth.error;
+    const actor = auth.actor;
+
     let body;
     try {
-      const auth = authorize(event, ["RECEPTION"], respond);
-      if (auth.error) return auth.error;
-      const actor = auth.actor;
       body = JSON.parse(event.body || "{}");
     } catch (e) {
       return respond(400, {
