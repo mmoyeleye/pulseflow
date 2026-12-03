@@ -159,6 +159,10 @@ Resources:
           HttpMethod: POST
           ThrottlingRateLimit: 5
           ThrottlingBurstLimit: 10
+        - ResourcePath: "/~1register"
+          HttpMethod: POST
+          ThrottlingRateLimit: 3
+          ThrottlingBurstLimit: 5
       Cors:
         AllowMethods: "'GET,POST,PATCH,DELETE,OPTIONS'"
         AllowHeaders: "'Content-Type,Authorization'"
@@ -304,6 +308,30 @@ Resources:
           Properties:
             RestApiId: !Ref HospitalQueueAPI
             Path: /status/lookup
+            Method: POST
+            Auth:
+              Authorizer: NONE
+
+  # Public: a patient opens their own file and gets a card number
+  PatientRegisterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "hospital-queue-patient-register-${Environment}"
+      CodeUri: backend/lambdas/patient-register/
+      Handler: index.handler
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt EncountersTable.Arn
+      Events:
+        PatientRegisterAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /register
             Method: POST
             Auth:
               Authorizer: NONE
