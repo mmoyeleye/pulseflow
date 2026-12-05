@@ -1,12 +1,11 @@
 const AWS = require("aws-sdk");
-const {
-  normalizePhone,
-  normalizeName,
-  createProfile,
-} = require("./profile");
+const { authorize } = require("./auth");
+const reg = require("./registration");
+const { blindIndex } = require("./fieldcrypto");
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
 const ENCOUNTERS_TABLE = process.env.ENCOUNTERS_TABLE;
+const AUDIT_TABLE = process.env.AUDIT_TABLE;
 
 const respond = (statusCode, body) => ({
   statusCode,
@@ -18,10 +17,19 @@ const respond = (statusCode, body) => ({
   body: JSON.stringify(body),
 });
 
-// Public. A patient opens their own file once and gets a permanent card number.
-// Joining the queue still happens at reception, which also confirms the file.
+// Two routes share this function:
+//   POST /register  public, a patient opens their own file (unverified until reception sees them)
+//   POST /patients  staff (RECEPTION), registration at the desk; shows duplicate candidates
 exports.handler = async (event) => {
   try {
+    const isStaff = event.resource === "/patients";
+    let actor = null;
+    if (isStaff) {
+      const auth = authorize(event, ["RECEPTION"], respond);
+      if (auth.error) return auth.error;
+      actor = auth.actor;
+    }
+
     let body;
     try {
       body = JSON.parse(event.body || "{}");
@@ -29,34 +37,64 @@ exports.handler = async (event) => {
       return respond(400, { error: "INVALID_JSON", message: "Request body must be valid JSON" });
     }
 
-    const name = normalizeName(body.name);
-    if (!name) {
+    const { errors, value } = reg.validate(body);
+    if (Object.keys(errors).length > 0) {
       return respond(400, {
-        error: "INVALID_NAME",
-        message: "Name must be 2 to 100 letters (spaces, apostrophes, hyphens and full stops allowed)",
+        error: "VALIDATION_FAILED",
+        message: "Some details need attention",
+        fields: errors,
       });
     }
 
-    const phone = normalizePhone(body.phone);
-    if (!phone) {
-      return respond(400, {
-        error: "INVALID_PHONE",
-        message: "Enter a valid Nigerian mobile number, for example 08012345678",
+    const ninHash = value.nin ? await blindIndex(value.nin) : null;
+    const candidates = await reg.findCandidates(dynamodb, ENCOUNTERS_TABLE, value, ninHash);
+
+    // Strong match: almost certainly the same person. No second file is created.
+    const strong = candidates.filter((c) => c.strong);
+    if (strong.length > 0) {
+      if (!isStaff) {
+        // Never show other people's records to the public
+        return respond(409, {
+          error: "FILE_EXISTS",
+          message: "You already have a patient file. Use your card number when you visit. If you have lost it, ask reception.",
+        });
+      }
+      return respond(409, {
+        error: "FILE_EXISTS",
+        message: "This patient already has a file. Use the card number below.",
+        candidates: strong,
       });
     }
 
-    const profile = await createProfile(dynamodb, ENCOUNTERS_TABLE, {
-      name,
-      phone,
-      source: "SELF",
-      verified: false,
+    // Possible match: create the file anyway and flag it for review in the background
+    const possibleDuplicates = candidates.map((c) => ({ cardNumber: c.cardNumber, reasons: c.reasons }));
+
+    const profile = await reg.createPatientFile(dynamodb, ENCOUNTERS_TABLE, value, ninHash, {
+      source: isStaff ? "RECEPTION" : "SELF",
+      verified: isStaff,
+      actor,
+      possibleDuplicates,
     });
 
+    await reg.audit(dynamodb, AUDIT_TABLE, {
+      actor,
+      action: "PROFILE_CREATED",
+      cardNumber: profile.cardNumber,
+      detail: {
+        source: profile.source,
+        category: profile.category,
+        possibleDuplicates: possibleDuplicates.map((c) => c.cardNumber),
+      },
+    });
     return respond(201, {
       success: true,
       cardNumber: profile.cardNumber,
-      name,
-      message: "Your file is open. Keep your card number and show it at reception when you visit.",
+      name: profile.displayName,
+      age: reg.ageFromDob(profile.dob),
+      flaggedForReview: possibleDuplicates.length > 0,
+      message: isStaff
+        ? "Patient file opened."
+        : "Your file is open. Keep your card number and show it at reception when you visit.",
     });
   } catch (error) {
     console.error("Error in PatientRegister Lambda:", error);
