@@ -1,133 +1,227 @@
-const AWS = require('aws-sdk');
-const https = require('https');
-const crypto = require('crypto');
-const { v4: uuidv4 } = require('uuid');
+const { authorize } = require("./auth");
+const {
+  DEPT,
+  normalizePhone,
+  normalizeName,
+  normalizeCard,
+  getProfile,
+  findCardsByPhone,
+  createProfile,
+  addPhone,
+} = require("./profile");
+const AWS = require("aws-sdk");
+const https = require("https");
 
-// Reuse HTTPS connections to DynamoDB between calls (saves a handshake per request)
+// Reuse HTTPS connections to DynamoDB between calls
 AWS.config.update({
-  httpOptions: { agent: new https.Agent({ keepAlive: true, maxSockets: 50 }) }
+  httpOptions: { agent: new https.Agent({ keepAlive: true, maxSockets: 50 }) },
 });
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
 const ENCOUNTERS_TABLE = process.env.ENCOUNTERS_TABLE;
-const DEPT = 'GOPD';
-const PATIENT_TYPES = ['CASH', 'NHIA', 'HMO', 'EMERGENCY'];
+const PATIENT_TYPES = ["CASH", "NHIA", "HMO", "EMERGENCY"];
 
 const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type,Authorization',
-  'Content-Type': 'application/json'
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type,Authorization",
+  "Content-Type": "application/json",
 };
 
 const respond = (statusCode, body) => ({
   statusCode,
   headers: corsHeaders,
-  body: JSON.stringify(body)
+  body: JSON.stringify(body),
 });
 
-function normalizePhone(raw) {
-  if (typeof raw !== 'string') return null;
-  const digits = raw.replace(/[\s\-()]/g, '');
-  const match = digits.match(/^(?:\+?234|0)([789][01]\d{8})$/);
-  return match ? '0' + match[1] : null;
-}
-
-function normalizeName(raw) {
-  if (typeof raw !== 'string') return null;
-  const name = raw.trim().replace(/\s+/g, ' ');
-  if (name.length < 2 || name.length > 100) return null;
-  if (!/^[A-Za-z][A-Za-z '\-.]*$/.test(name)) return null;
-  return name;
+function normalizeReason(raw) {
+  if (typeof raw !== "string") return null;
+  const reason = raw.trim().replace(/\s+/g, " ");
+  if (reason.length < 3 || reason.length > 200) return null;
+  return reason;
 }
 
 exports.handler = async (event) => {
   try {
+    const auth = authorize(event, ["RECEPTION"], respond);
+    if (auth.error) return auth.error;
+    const actor = auth.actor;
+
     let body;
     try {
-      body = JSON.parse(event.body || '{}');
+      body = JSON.parse(event.body || "{}");
     } catch (e) {
-      return respond(400, { error: 'INVALID_JSON', message: 'Request body must be valid JSON' });
-    }
-
-    const name = normalizeName(body.name);
-    if (!name) {
       return respond(400, {
-        error: 'INVALID_NAME',
-        message: 'Name must be 2 to 100 letters (spaces, apostrophes, hyphens and full stops allowed)'
-      });
-    }
-
-    const phone = normalizePhone(body.phone);
-    if (!phone) {
-      return respond(400, {
-        error: 'INVALID_PHONE',
-        message: 'Enter a valid Nigerian mobile number, for example 08012345678'
+        error: "INVALID_JSON",
+        message: "Request body must be valid JSON",
       });
     }
 
     const patientType = body.patientType;
     if (!PATIENT_TYPES.includes(patientType)) {
       return respond(400, {
-        error: 'INVALID_PATIENT_TYPE',
-        message: `patientType must be one of: ${PATIENT_TYPES.join(', ')}`
+        error: "INVALID_PATIENT_TYPE",
+        message: `patientType must be one of: ${PATIENT_TYPES.join(", ")}`,
       });
     }
 
-    const isEmergency = patientType === 'EMERGENCY' || body.urgency === 'EMERGENCY';
-    const urgency = isEmergency ? 'EMERGENCY' : 'ROUTINE';
+    const visitReason = normalizeReason(body.visitReason);
+    if (!visitReason) {
+      return respond(400, {
+        error: "INVALID_VISIT_REASON",
+        message: "Enter the reason for the visit (3 to 200 characters)",
+      });
+    }
 
-    const today = new Date().toISOString().split('T')[0];
+    // Phone is optional when a card number is given, but must be valid if present
+    let phone = null;
+    if (body.phone) {
+      phone = normalizePhone(body.phone);
+      if (!phone) {
+        return respond(400, {
+          error: "INVALID_PHONE",
+          message: "Enter a valid Nigerian mobile number, for example 08012345678",
+        });
+      }
+    }
+
+    // ---- Find or open the patient file ----
+    let profile = null;
+    let isNew = false;
+
+    if (body.cardNumber) {
+      const card = normalizeCard(body.cardNumber);
+      profile = card ? await getProfile(dynamodb, ENCOUNTERS_TABLE, card) : null;
+      if (!profile) {
+        return respond(404, {
+          error: "FILE_NOT_FOUND",
+          message: "No patient file matches that card number",
+        });
+      }
+      if (phone) await addPhone(dynamodb, ENCOUNTERS_TABLE, profile, phone);
+    } else {
+      const name = normalizeName(body.name);
+      if (!name) {
+        return respond(400, {
+          error: "INVALID_NAME",
+          message:
+            "Enter a card number, or a name of 2 to 100 letters to open a new file",
+        });
+      }
+      if (!phone) {
+        return respond(400, {
+          error: "INVALID_PHONE",
+          message: "Enter a valid Nigerian mobile number to open a new file",
+        });
+      }
+
+      const pointers = await findCardsByPhone(dynamodb, ENCOUNTERS_TABLE, phone);
+      const matches = pointers.filter(
+        (p) => (p.displayName || "").toLowerCase() === name.toLowerCase(),
+      );
+      if (matches.length > 1) {
+        return respond(409, {
+          error: "AMBIGUOUS_FILE",
+          message: "More than one file matches. Ask the patient for their card number.",
+        });
+      }
+      if (matches.length === 1) {
+        profile = await getProfile(dynamodb, ENCOUNTERS_TABLE, matches[0].cardNumber);
+      }
+      if (!profile) {
+        profile = await createProfile(dynamodb, ENCOUNTERS_TABLE, {
+          name,
+          phone,
+          source: "RECEPTION",
+          verified: true,
+        });
+        isNew = true;
+      }
+    }
+
+    const today = new Date().toISOString().split("T")[0];
     const timestamp = new Date().toISOString();
 
-    // The three lookups do not depend on each other, so run them together
-    const [active, profileResult, queueNumber] = await Promise.all([
-      findActiveCheckIn(today, phone),
-      getOrCreateProfile(phone, name),
-      getNextQueueNumber(today)
-    ]);
-
+    // ---- One active visit per patient per day ----
+    const activeRes = await dynamodb
+      .query({
+        TableName: ENCOUNTERS_TABLE,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
+        FilterExpression: "#st <> :done",
+        ExpressionAttributeNames: { "#st": "status" },
+        ExpressionAttributeValues: {
+          ":pk": `DEPT#${DEPT}#DATE#${today}`,
+          ":sk": `PATIENT#${profile.patientId}#`,
+          ":done": "COMPLETED",
+        },
+      })
+      .promise();
+    const active = activeRes.Items && activeRes.Items[0];
     if (active) {
       return respond(409, {
-        error: 'DUPLICATE_CHECKIN',
+        error: "DUPLICATE_CHECKIN",
         message: `This patient is already in today's queue (queue #${active.queueNumber})`,
         patientId: active.patientId,
         cardNumber: active.cardNumber,
-        queueNumber: active.queueNumber
+        queueNumber: active.queueNumber,
       });
     }
 
-    const { profile, isNew } = profileResult;
+    // Confirming an online pre-registration: reception has now seen the patient
+    if (!profile.verified) {
+      await dynamodb
+        .update({
+          TableName: ENCOUNTERS_TABLE,
+          Key: { PK: `CARD#${profile.cardNumber}`, SK: "PROFILE" },
+          UpdateExpression: "SET verified = :t, verifiedBy = :by, verifiedAt = :at",
+          ExpressionAttributeValues: { ":t": true, ":by": actor.id, ":at": timestamp },
+        })
+        .promise();
+    }
 
-    let pathwayStage = 'REGISTRATION';
-    if (patientType === 'NHIA' || patientType === 'HMO') pathwayStage = 'VERIFICATION';
-    if (patientType === 'EMERGENCY') pathwayStage = 'TRIAGE';
+    const isEmergency =
+      patientType === "EMERGENCY" || body.urgency === "EMERGENCY";
+    const urgency = isEmergency ? "EMERGENCY" : "ROUTINE";
+
+    // Queue number is taken only after the duplicate check, so rejections leave no gap
+    const queueNumber = await getNextQueueNumber(today);
+
+    let pathwayStage = "REGISTRATION";
+    if (patientType === "NHIA" || patientType === "HMO") pathwayStage = "VERIFICATION";
+    if (patientType === "EMERGENCY") pathwayStage = "TRIAGE";
 
     const encounter = {
       PK: `DEPT#${DEPT}#DATE#${today}`,
       SK: `PATIENT#${profile.patientId}#${timestamp}`,
       patientId: profile.patientId,
       cardNumber: profile.cardNumber,
-      displayName: name,
-      phone,
+      displayName: profile.displayName,
+      phone: phone || (profile.phones && profile.phones[0]) || null,
       patientType,
       urgency,
+      visitDept: DEPT,
+      visitReason,
       currentStage: pathwayStage,
-      status: 'CHECKED_IN',
+      status: "CHECKED_IN",
       queueNumber,
       queuePriority: isEmergency ? 0 : 1,
       queueSequence: timestamp,
       version: 1,
       createdAt: timestamp,
       lastUpdatedAt: timestamp,
-      lastUpdatedBy: 'RECEPTION',
+      lastUpdatedBy: actor.id,
+      createdBy: actor.id,
       GSI1PK: `DEPT#${DEPT}#DATE#${today}#QUEUE`,
-      GSI1SK: `${isEmergency ? 0 : 1}#${timestamp}`
+      GSI1SK: `${isEmergency ? 0 : 1}#${timestamp}`,
     };
 
-    await dynamodb.put({ TableName: ENCOUNTERS_TABLE, Item: encounter }).promise();
+    await dynamodb
+      .put({ TableName: ENCOUNTERS_TABLE, Item: encounter })
+      .promise();
 
-    console.log(`Checked in ${profile.patientId} (card ${profile.cardNumber}), queue #${queueNumber}`);
+    console.log(
+      `Checked in ${profile.patientId} (card ${profile.cardNumber}), queue #${queueNumber}`,
+    );
 
     return respond(201, {
       success: true,
@@ -136,83 +230,29 @@ exports.handler = async (event) => {
       returningPatient: !isNew,
       queueNumber,
       currentStage: pathwayStage,
-      status: 'CHECKED_IN',
+      status: "CHECKED_IN",
       urgency,
-      message: `Checked in. Queue number: ${queueNumber}`
+      visitReason,
+      message: `Checked in. Queue number: ${queueNumber}`,
     });
   } catch (error) {
-    console.error('Error in CheckIn Lambda:', error);
-    return respond(500, { error: 'INTERNAL_ERROR', message: 'Check-in failed, please try again' });
+    console.error("Error in CheckIn Lambda:", error);
+    return respond(500, {
+      error: "INTERNAL_ERROR",
+      message: "Check-in failed, please try again",
+    });
   }
 };
 
-async function findActiveCheckIn(today, phone) {
-  const res = await dynamodb.query({
-    TableName: ENCOUNTERS_TABLE,
-    KeyConditionExpression: 'PK = :pk AND begins_with(SK, :sk)',
-    FilterExpression: 'phone = :phone AND #st <> :done',
-    ExpressionAttributeNames: { '#st': 'status' },
-    ExpressionAttributeValues: {
-      ':pk': `DEPT#${DEPT}#DATE#${today}`,
-      ':sk': 'PATIENT#',
-      ':phone': phone,
-      ':done': 'COMPLETED'
-    }
-  }).promise();
-  return res.Items && res.Items.length > 0 ? res.Items[0] : null;
-}
-
-async function getOrCreateProfile(phone, name) {
-  const key = { PK: `PROFILE#${phone}`, SK: 'PROFILE' };
-
-  const existing = await dynamodb.get({ TableName: ENCOUNTERS_TABLE, Key: key }).promise();
-  if (existing.Item) return { profile: existing.Item, isNew: false };
-
-  const profile = {
-    ...key,
-    patientId: uuidv4(),
-    cardNumber: generateCardNumber(),
-    phone,
-    displayName: name,
-    createdAt: new Date().toISOString()
-  };
-
-  try {
-    await dynamodb.put({
-      TableName: ENCOUNTERS_TABLE,
-      Item: profile,
-      ConditionExpression: 'attribute_not_exists(PK)'
-    }).promise();
-    return { profile, isNew: true };
-  } catch (err) {
-    if (err.code === 'ConditionalCheckFailedException') {
-      const again = await dynamodb.get({ TableName: ENCOUNTERS_TABLE, Key: key }).promise();
-      return { profile: again.Item, isNew: false };
-    }
-    throw err;
-  }
-}
-
-function generateCardNumber() {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = crypto.randomBytes(6);
-  let code = '';
-  for (const b of bytes) code += alphabet[b % alphabet.length];
-  return `${DEPT}-${code}`;
-}
-
 async function getNextQueueNumber(today) {
-  try {
-    const result = await dynamodb.update({
+  const result = await dynamodb
+    .update({
       TableName: ENCOUNTERS_TABLE,
-      Key: { PK: `DEPT#${DEPT}#DATE#${today}`, SK: 'COUNTER' },
-      UpdateExpression: 'SET queueNumber = if_not_exists(queueNumber, :zero) + :inc',
-      ExpressionAttributeValues: { ':zero': 0, ':inc': 1 },
-      ReturnValues: 'ALL_NEW'
-    }).promise();
-    return result.Attributes.queueNumber;
-  } catch (error) {
-    console.error('Error getting queue number:', error);
-    return Math.floor(Date.now() / 1000) % 10000;
-  }
+      Key: { PK: `DEPT#${DEPT}#DATE#${today}`, SK: "COUNTER" },
+      UpdateExpression: "SET queueNumber = if_not_exists(queueNumber, :zero) + :inc",
+      ExpressionAttributeValues: { ":zero": 0, ":inc": 1 },
+      ReturnValues: "ALL_NEW",
+    })
+    .promise();
+  return result.Attributes.queueNumber;
 }

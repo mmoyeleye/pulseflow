@@ -1,25 +1,38 @@
-import { useState } from 'react';
-import Nav from './components/Nav';
-import CheckInForm from './components/CheckInForm';
-import StaffDashboard from './components/StaffDashboard';
-import PatientStatus from './components/PatientStatus';
-import { QueueProvider } from './context/QueueContext';
-import './App.css';
+import { useState } from "react";
+import StaffApp from "./components/StaffApp";
+import PatientLookup from "./components/PatientLookup";
+import SelfRegister from "./components/SelfRegister";
+import "./App.css";
 
 export default function App() {
-  const [currentPage, setCurrentPage] = useState('checkin');
+  const [tab, setTab] = useState("status");
+  const isStaff = window.location.pathname.startsWith("/staff");
+  if (isStaff) return <StaffApp />;
 
   return (
-    <QueueProvider dept="GOPD">
-      <div className="app">
-        <Nav currentPage={currentPage} setCurrentPage={setCurrentPage} />
-
-        <main className="page-content">
-          {currentPage === 'checkin' && <CheckInForm />}
-          {currentPage === 'queue' && <StaffDashboard />}
-          {currentPage === 'status' && <PatientStatus />}
-        </main>
-      </div>
-    </QueueProvider>
+    <div className="app">
+      <header
+        style={{
+          display: "flex",
+          gap: 8,
+          padding: 12,
+          justifyContent: "center",
+        }}
+      >
+        <button
+          onClick={() => setTab("status")}
+          style={{ fontWeight: tab === "status" ? "bold" : "normal" }}
+        >
+          Check my place
+        </button>
+        <button
+          onClick={() => setTab("register")}
+          style={{ fontWeight: tab === "register" ? "bold" : "normal" }}
+        >
+          Open my file
+        </button>
+      </header>
+      {tab === "status" ? <PatientLookup /> : <SelfRegister />}
+    </div>
   );
 }

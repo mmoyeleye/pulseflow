@@ -1,70 +1,82 @@
-const AWS = require('aws-sdk');
+const { authorize } = require("./auth");
+const AWS = require("aws-sdk");
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
 const TABLE = process.env.ENCOUNTERS_TABLE;
 
 const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type,Authorization',
-  'Content-Type': 'application/json'
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type,Authorization",
+  "Content-Type": "application/json",
 };
 
 const respond = (statusCode, body) => ({
   statusCode,
   headers: corsHeaders,
-  body: JSON.stringify(body)
+  body: JSON.stringify(body),
 });
 
-const today = () => new Date().toISOString().split('T')[0];
+const today = () => new Date().toISOString().split("T")[0];
 
 async function fetchWaiting(date) {
   const items = [];
   let lastKey;
   do {
-    const res = await dynamodb.query({
-      TableName: TABLE,
-      IndexName: 'GSI1',
-      KeyConditionExpression: 'GSI1PK = :pk',
-      ExpressionAttributeValues: { ':pk': `DEPT#GOPD#DATE#${date}#QUEUE` },
-      ScanIndexForward: true,
-      ExclusiveStartKey: lastKey
-    }).promise();
+    const res = await dynamodb
+      .query({
+        TableName: TABLE,
+        IndexName: "GSI1",
+        KeyConditionExpression: "GSI1PK = :pk",
+        ExpressionAttributeValues: { ":pk": `DEPT#GOPD#DATE#${date}#QUEUE` },
+        ScanIndexForward: true,
+        ExclusiveStartKey: lastKey,
+      })
+      .promise();
     items.push(...res.Items);
     lastKey = res.LastEvaluatedKey;
   } while (lastKey);
 
-  return items.filter((item) => item.status === 'CHECKED_IN');
+  return items.filter((item) => item.status === "CHECKED_IN");
 }
 
-exports.handler = async () => {
+exports.handler = async (event) => {
   try {
+    const auth = authorize(event, ["CLINICIAN"], respond);
+    if (auth.error) return auth.error;
+    const actor = auth.actor;
     const date = today();
     const waiting = await fetchWaiting(date);
 
     if (waiting.length === 0) {
-      return respond(409, { error: 'QUEUE_EMPTY', message: 'No patients are waiting' });
+      return respond(409, {
+        error: "QUEUE_EMPTY",
+        message: "No patients are waiting",
+      });
     }
 
     // Call the first waiting patient. The condition means that if another staff member
     // has just called this patient, the update fails and we move to the next one.
     for (const candidate of waiting) {
       try {
-        const result = await dynamodb.update({
-          TableName: TABLE,
-          Key: { PK: candidate.PK, SK: candidate.SK },
-          UpdateExpression: 'SET #status = :called, lastUpdatedAt = :now, lastUpdatedBy = :by ADD version :one',
-          ConditionExpression: '#status = :waiting',
-          ExpressionAttributeNames: { '#status': 'status' },
-          ExpressionAttributeValues: {
-            ':called': 'CALLED',
-            ':waiting': 'CHECKED_IN',
-            ':now': new Date().toISOString(),
-            ':by': 'STAFF',
-            ':one': 1
-          },
-          ReturnValues: 'ALL_NEW'
-        }).promise();
+        const result = await dynamodb
+          .update({
+            TableName: TABLE,
+            Key: { PK: candidate.PK, SK: candidate.SK },
+            UpdateExpression:
+              "SET #status = :called, lastUpdatedAt = :now, lastUpdatedBy = :by ADD version :one",
+            ConditionExpression: "#status = :waiting",
+            ExpressionAttributeNames: { "#status": "status" },
+            ExpressionAttributeValues: {
+              ":called": "CALLED",
+              ":waiting": "CHECKED_IN",
+              ":now": new Date().toISOString(),
+              ":by": "actor.id",
+              ":one": 1,
+            },
+            ReturnValues: "ALL_NEW",
+          })
+          .promise();
 
         const p = result.Attributes;
         return respond(200, {
@@ -75,19 +87,22 @@ exports.handler = async () => {
           patientType: p.patientType,
           urgency: p.urgency,
           queueNumber: p.queueNumber,
-          status: 'CALLED',
+          status: "CALLED",
           version: p.version,
-          message: `Called ${p.displayName}`
+          message: `Called ${p.displayName}`,
         });
       } catch (err) {
-        if (err.code !== 'ConditionalCheckFailedException') throw err;
+        if (err.code !== "ConditionalCheckFailedException") throw err;
         // Already called by someone else; try the next patient
       }
     }
 
-    return respond(409, { error: 'QUEUE_EMPTY', message: 'No patients are waiting' });
+    return respond(409, {
+      error: "QUEUE_EMPTY",
+      message: "No patients are waiting",
+    });
   } catch (error) {
-    console.error('Error in CallNext:', error);
-    return respond(500, { error: 'INTERNAL_ERROR', message: error.message });
+    console.error("Error in CallNext:", error);
+    return respond(500, { error: "INTERNAL_ERROR", message: error.message });
   }
 };

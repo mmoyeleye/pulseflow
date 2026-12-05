@@ -1,12 +1,12 @@
 ﻿AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: Hospital Queue MVP - Minimal Version
+Description: Hospital Queue MVP - API with staff authentication
 
 Globals:
   Function:
-    Timeout: 30
+    Timeout: 10
     MemorySize: 256
-    Runtime: nodejs18.x
+    Runtime: nodejs24.x
     Environment:
       Variables:
         ENCOUNTERS_TABLE: !Ref EncountersTable
@@ -73,6 +73,73 @@ Resources:
         - AttributeName: auditId
           KeyType: HASH
 
+  # Staff authentication (Cognito)
+  StaffUserPool:
+    Type: AWS::Cognito::UserPool
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserPoolName: !Sub "hospital-queue-staff-${Environment}"
+      UsernameAttributes:
+        - email
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 10
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+
+  StaffUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub "hospital-queue-web-${Environment}"
+      UserPoolId: !Ref StaffUserPool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      TokenValidityUnits:
+        IdToken: hours
+        AccessToken: hours
+        RefreshToken: hours
+      IdTokenValidity: 1
+      AccessTokenValidity: 1
+      RefreshTokenValidity: 12
+
+  ReceptionGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: RECEPTION
+      UserPoolId: !Ref StaffUserPool
+
+  CashierGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: CASHIER
+      UserPoolId: !Ref StaffUserPool
+
+  VerificationGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: VERIFICATION
+      UserPoolId: !Ref StaffUserPool
+
+  ClinicianGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: CLINICIAN
+      UserPoolId: !Ref StaffUserPool
+
+  SupervisorGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: SUPERVISOR
+      UserPoolId: !Ref StaffUserPool
+
   # API Gateway
   HospitalQueueAPI:
     Type: AWS::Serverless::Api
@@ -88,10 +155,37 @@ Resources:
           HttpMethod: POST
           ThrottlingRateLimit: 10
           ThrottlingBurstLimit: 20
+        - ResourcePath: "/~1status~1lookup"
+          HttpMethod: POST
+          ThrottlingRateLimit: 5
+          ThrottlingBurstLimit: 10
+        - ResourcePath: "/~1register"
+          HttpMethod: POST
+          ThrottlingRateLimit: 3
+          ThrottlingBurstLimit: 5
       Cors:
         AllowMethods: "'GET,POST,PATCH,DELETE,OPTIONS'"
         AllowHeaders: "'Content-Type,Authorization'"
         AllowOrigin: "'*'"
+      Auth:
+        DefaultAuthorizer: StaffAuthorizer
+        AddDefaultAuthorizerToCorsPreflight: false
+        Authorizers:
+          StaffAuthorizer:
+            UserPoolArn: !GetAtt StaffUserPool.Arn
+            Identity:
+              Header: Authorization
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: "'*'"
+              Access-Control-Allow-Headers: "'Content-Type,Authorization'"
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: "'*'"
+              Access-Control-Allow-Headers: "'Content-Type,Authorization'"
 
   # Lambda Functions
   CheckInFunction:
@@ -198,33 +292,66 @@ Resources:
             Path: /patients/{id}/status
             Method: PATCH
 
-  SyncEventsFunction:
+  # Public: patients look up their own status with card number + phone number
+  PatientLookupFunction:
     Type: AWS::Serverless::Function
     Properties:
-      FunctionName: !Sub "hospital-queue-sync-events-${Environment}"
-      CodeUri: backend/lambdas/sync-events/
+      FunctionName: !Sub "hospital-queue-patient-lookup-${Environment}"
+      CodeUri: backend/lambdas/patient-lookup/
       Handler: index.handler
       Policies:
-        - DynamoDBCrudPolicy:
+        - DynamoDBReadPolicy:
             TableName: !Ref EncountersTable
-        - DynamoDBCrudPolicy:
-            TableName: !Ref EventsTable
-        - DynamoDBCrudPolicy:
-            TableName: !Ref AuditEventsTable
       Events:
-        SyncAPI:
+        PatientLookupAPI:
           Type: Api
           Properties:
             RestApiId: !Ref HospitalQueueAPI
-            Path: /sync/events
+            Path: /status/lookup
             Method: POST
+            Auth:
+              Authorizer: NONE
+
+  # Public: a patient opens their own file and gets a card number
+  PatientRegisterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "hospital-queue-patient-register-${Environment}"
+      CodeUri: backend/lambdas/patient-register/
+      Handler: index.handler
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt EncountersTable.Arn
+      Events:
+        PatientRegisterAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /register
+            Method: POST
+            Auth:
+              Authorizer: NONE
 
 Outputs:
   APIEndpoint:
+    Description: Hospital Queue API Endpoint
     Value: !Sub "https://${HospitalQueueAPI}.execute-api.${AWS::Region}.amazonaws.com/${Environment}"
   EncountersTable:
+    Description: DynamoDB Encounters Table
     Value: !Ref EncountersTable
   EventsTable:
+    Description: DynamoDB Events Table
     Value: !Ref EventsTable
   AuditTable:
+    Description: DynamoDB Audit Table
     Value: !Ref AuditEventsTable
+  StaffUserPoolId:
+    Description: Cognito user pool for staff
+    Value: !Ref StaffUserPool
+  StaffUserPoolClientId:
+    Description: Cognito app client used by the web app
+    Value: !Ref StaffUserPoolClient
