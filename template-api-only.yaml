@@ -17,6 +17,10 @@ Parameters:
   Environment:
     Type: String
     Default: dev
+  FileOpeningFee:
+    Type: Number
+    Default: 1000
+    Description: File-opening fee in naira. 1000 is a placeholder, set the hospital's real fee.
 
 Resources:
   # DynamoDB Tables
@@ -169,6 +173,10 @@ Resources:
           HttpMethod: POST
           ThrottlingRateLimit: 3
           ThrottlingBurstLimit: 5
+        - ResourcePath: "/~1register~1status"
+          HttpMethod: POST
+          ThrottlingRateLimit: 5
+          ThrottlingBurstLimit: 10
       Cors:
         AllowMethods: "'GET,POST,PATCH,DELETE,OPTIONS'"
         AllowHeaders: "'Content-Type,Authorization'"
@@ -328,6 +336,7 @@ Resources:
       Environment:
         Variables:
           FIELD_KEY_PARAM: !Sub "/pulseflow/${Environment}/field-key"
+          FILE_FEE_NAIRA: !Ref FileOpeningFee
       Policies:
         - Version: "2012-10-17"
           Statement:
@@ -367,6 +376,14 @@ Resources:
             RestApiId: !Ref HospitalQueueAPI
             Path: /patients
             Method: POST
+        FileStatusAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /register/status
+            Method: POST
+            Auth:
+              Authorizer: NONE
 
   # Records officer: background review of possible duplicate files
   DuplicateReviewFunction:
@@ -401,6 +418,53 @@ Resources:
             RestApiId: !Ref HospitalQueueAPI
             Path: /duplicates/{card}/resolve
             Method: POST
+
+  # Cashier desk: file-opening fee, exemptions, daily payments
+  CashierFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "hospital-queue-cashier-${Environment}"
+      CodeUri: backend/lambdas/cashier/
+      Handler: index.handler
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:Query
+                - dynamodb:UpdateItem
+              Resource: !GetAtt EncountersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
+      Events:
+        CashierGetFileAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/files/{ref}
+            Method: GET
+        CashierPaymentAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/files/{ref}/payment
+            Method: POST
+        CashierExemptionAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/files/{ref}/exemption
+            Method: POST
+        CashierPaymentsAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/payments
+            Method: GET
 
 Outputs:
   APIEndpoint:
