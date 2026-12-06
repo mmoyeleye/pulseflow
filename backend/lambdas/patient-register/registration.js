@@ -210,6 +210,8 @@ async function findCandidates(db, table, value, ninHash) {
       displayName: profile.displayName,
       dob: profile.dob || null,
       sex: profile.sex || null,
+      fileStatus: profile.fileStatus || "ACTIVE",
+      registrationRef: profile.registrationRef || null,
       reasons,
       strong: f.nin || (f.dob && f.phone),
     });
@@ -219,6 +221,45 @@ async function findCandidates(db, table, value, ninHash) {
 }
 
 // ---------- creating the file ----------
+
+function generateRef() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.randomBytes(6);
+  let code = "";
+  for (const b of bytes) code += alphabet[b % alphabet.length];
+  return `REG-${code}`;
+}
+
+// Reserve a unique registration reference for a new file (the code the patient takes to the cashier)
+async function reserveRef(db, table, cardNumber, firstRef) {
+  let ref = firstRef;
+  for (let i = 0; i < 5; i++) {
+    try {
+      await db
+        .put({
+          TableName: table,
+          Item: { PK: `REF#${ref}`, SK: "REF", cardNumber, registrationRef: ref },
+          ConditionExpression: "attribute_not_exists(PK)",
+        })
+        .promise();
+      if (ref !== firstRef) {
+        await db
+          .update({
+            TableName: table,
+            Key: { PK: `CARD#${cardNumber}`, SK: "PROFILE" },
+            UpdateExpression: "SET registrationRef = :r",
+            ExpressionAttributeValues: { ":r": ref },
+          })
+          .promise();
+      }
+      return ref;
+    } catch (err) {
+      if (err.code !== "ConditionalCheckFailedException") throw err;
+      ref = generateRef();
+    }
+  }
+  throw new Error("Could not generate a unique registration reference");
+}
 
 function generateCardNumber() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -265,6 +306,11 @@ async function createPatientFile(db, table, value, ninHash, ctx) {
       },
       source: ctx.source,
       verified: ctx.verified,
+      // The card number exists but stays hidden and unusable until the file-opening fee
+      // is paid or exempted at the cashier. Check-in rejects files that are not ACTIVE.
+      fileStatus: "PENDING_PAYMENT",
+      registrationRef: generateRef(),
+      feeDue: Number(process.env.FILE_FEE_NAIRA || 0),
       reviewStatus: ctx.possibleDuplicates && ctx.possibleDuplicates.length ? "PENDING_REVIEW" : "NONE",
       createdAt: now,
       createdBy: ctx.actor ? ctx.actor.id : null,
@@ -321,6 +367,7 @@ async function createPatientFile(db, table, value, ninHash, ctx) {
       );
     }
     await Promise.all(pointerWrites);
+    profile.registrationRef = await reserveRef(db, table, cardNumber, profile.registrationRef);
     return profile;
   }
   throw new Error("Could not generate a unique card number");

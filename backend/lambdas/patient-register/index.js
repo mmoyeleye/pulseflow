@@ -2,6 +2,7 @@ const AWS = require("aws-sdk");
 const { authorize } = require("./auth");
 const reg = require("./registration");
 const { blindIndex } = require("./fieldcrypto");
+const { getProfile } = require("./profile");
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
 const ENCOUNTERS_TABLE = process.env.ENCOUNTERS_TABLE;
@@ -17,11 +18,45 @@ const respond = (statusCode, body) => ({
   body: JSON.stringify(body),
 });
 
-// Two routes share this function:
+// Public: a patient checks their file with the registration reference and date of birth.
+// Once the cashier has recorded payment (or an exemption) the card number is shown.
+async function fileStatus(event) {
+  let body;
+  try {
+    body = JSON.parse(event.body || "{}");
+  } catch (e) {
+    return respond(400, { error: "INVALID_JSON", message: "Request body must be valid JSON" });
+  }
+  const notFound = respond(404, {
+    error: "NOT_FOUND",
+    message: "We could not find a match. Check the reference and date of birth.",
+  });
+  const ref = typeof body.registrationRef === "string" ? body.registrationRef.trim().toUpperCase() : "";
+  if (!/^REG-[A-Z0-9]{6}$/.test(ref) || typeof body.dob !== "string") return notFound;
+
+  const pointer = await dynamodb
+    .get({ TableName: ENCOUNTERS_TABLE, Key: { PK: `REF#${ref}`, SK: "REF" } })
+    .promise();
+  if (!pointer.Item) return notFound;
+  const profile = await getProfile(dynamodb, ENCOUNTERS_TABLE, pointer.Item.cardNumber);
+  if (!profile || profile.dob !== body.dob) return notFound;
+
+  const status = profile.fileStatus || "ACTIVE";
+  return respond(200, {
+    fileStatus: status,
+    feeDue: profile.feeDue || 0,
+    feeStatus: profile.fee ? profile.fee.status : "UNPAID",
+    cardNumber: status === "ACTIVE" ? profile.cardNumber : null,
+  });
+}
+
+// Routes sharing this function:
+//   POST /register/status  public, check the file and collect the card number after payment
 //   POST /register  public, a patient opens their own file (unverified until reception sees them)
 //   POST /patients  staff (RECEPTION), registration at the desk; shows duplicate candidates
 exports.handler = async (event) => {
   try {
+    if (event.resource === "/register/status") return await fileStatus(event);
     const isStaff = event.resource === "/patients";
     let actor = null;
     if (isStaff) {
@@ -88,13 +123,13 @@ exports.handler = async (event) => {
     });
     return respond(201, {
       success: true,
-      cardNumber: profile.cardNumber,
+      registrationRef: profile.registrationRef,
+      fileStatus: profile.fileStatus,
+      feeDue: profile.feeDue,
       name: profile.displayName,
       age: reg.ageFromDob(profile.dob),
       flaggedForReview: possibleDuplicates.length > 0,
-      message: isStaff
-        ? "Patient file opened."
-        : "Your file is open. Keep your card number and show it at reception when you visit.",
+      message: "File started. Pay the file-opening fee at the cashier to receive the card number.",
     });
   } catch (error) {
     console.error("Error in PatientRegister Lambda:", error);

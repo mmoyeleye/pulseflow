@@ -102,6 +102,13 @@ exports.handler = async (event) => {
         message: "No patient file matches that card number",
       });
     }
+    // Files from before the fee step have no fileStatus and count as active
+    if ((profile.fileStatus || "ACTIVE") !== "ACTIVE") {
+      return respond(409, {
+        error: "FILE_NOT_ACTIVE",
+        message: "The file-opening fee has not been recorded yet. Send the patient to the cashier.",
+      });
+    }
     if (phone) await addPhone(dynamodb, ENCOUNTERS_TABLE, profile, phone);
 
     const today = new Date().toISOString().split("T")[0];
