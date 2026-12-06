@@ -1,0 +1,269 @@
+const AWS = require("aws-sdk");
+const { v4: uuidv4 } = require("uuid");
+const { authorize } = require("./auth");
+
+const dynamodb = new AWS.DynamoDB.DocumentClient();
+const TABLE = process.env.ENCOUNTERS_TABLE;
+const AUDIT_TABLE = process.env.AUDIT_TABLE;
+
+const METHODS = ["CASH", "POS", "TRANSFER"];
+const INSURED_CATEGORIES = ["HMO", "NHIA", "CORPORATE"];
+
+const respond = (statusCode, body) => ({
+  statusCode,
+  headers: {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Content-Type,Authorization",
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify(body),
+});
+
+// The cashier's working day is the Lagos calendar day (UTC+1, no daylight saving)
+const lagosDate = () => new Date(Date.now() + 3600 * 1000).toISOString().split("T")[0];
+
+function ageFromDob(dob) {
+  if (!dob) return null;
+  const [y, m, d] = dob.split("-").map(Number);
+  const now = new Date();
+  let age = now.getUTCFullYear() - y;
+  if (now.getUTCMonth() + 1 < m || (now.getUTCMonth() + 1 === m && now.getUTCDate() < d)) age -= 1;
+  return age;
+}
+
+function cleanText(raw, min, max) {
+  const s = typeof raw === "string" ? raw.trim().replace(/\s+/g, " ") : "";
+  return s.length >= min && s.length <= max ? s : null;
+}
+
+async function loadByRef(ref) {
+  if (!/^REG-[A-Z0-9]{6}$/.test(ref)) return null;
+  const pointer = await dynamodb.get({ TableName: TABLE, Key: { PK: `REF#${ref}`, SK: "REF" } }).promise();
+  if (!pointer.Item) return null;
+  const res = await dynamodb
+    .get({ TableName: TABLE, Key: { PK: `CARD#${pointer.Item.cardNumber}`, SK: "PROFILE" } })
+    .promise();
+  return res.Item || null;
+}
+
+function summary(p) {
+  const status = p.fileStatus || "ACTIVE";
+  return {
+    registrationRef: p.registrationRef,
+    displayName: p.displayName,
+    age: ageFromDob(p.dob),
+    sex: p.sex,
+    category: p.category,
+    fileStatus: status,
+    feeDue: p.feeDue || 0,
+    fee: p.fee || null,
+    cardNumber: status === "ACTIVE" ? p.cardNumber : null,
+  };
+}
+
+async function nextReceiptNumber(date) {
+  const res = await dynamodb
+    .update({
+      TableName: TABLE,
+      Key: { PK: `COUNTER#RECEIPT#${date}`, SK: "COUNTER" },
+      UpdateExpression: "SET seq = if_not_exists(seq, :zero) + :inc",
+      ExpressionAttributeValues: { ":zero": 0, ":inc": 1 },
+      ReturnValues: "ALL_NEW",
+    })
+    .promise();
+  return `RCP-${date.replace(/-/g, "")}-${String(res.Attributes.seq).padStart(4, "0")}`;
+}
+
+async function activate(profile, fee, actor) {
+  try {
+    await dynamodb
+      .update({
+        TableName: TABLE,
+        Key: { PK: `CARD#${profile.cardNumber}`, SK: "PROFILE" },
+        UpdateExpression: "SET fileStatus = :active, fee = :fee, activatedAt = :at, activatedBy = :by",
+        ConditionExpression: "fileStatus = :pending",
+        ExpressionAttributeValues: {
+          ":active": "ACTIVE",
+          ":pending": "PENDING_PAYMENT",
+          ":fee": fee,
+          ":at": new Date().toISOString(),
+          ":by": actor.id,
+        },
+      })
+      .promise();
+    return true;
+  } catch (err) {
+    if (err.code === "ConditionalCheckFailedException") return false;
+    throw err;
+  }
+}
+
+async function audit(actor, action, cardNumber, detail) {
+  try {
+    await dynamodb
+      .put({
+        TableName: AUDIT_TABLE,
+        Item: {
+          auditId: uuidv4(),
+          at: new Date().toISOString(),
+          actorId: actor.id,
+          actorEmail: actor.email,
+          action,
+          cardNumber,
+          detail,
+        },
+      })
+      .promise();
+  } catch (err) {
+    console.error("AUDIT_WRITE_FAILED", action, err);
+  }
+}
+
+const parseBody = (event) => {
+  try {
+    return JSON.parse(event.body || "{}");
+  } catch (e) {
+    return null;
+  }
+};
+
+// Cashier desk. Routes:
+//   GET  /cashier/files/{ref}             look up a file by registration reference
+//   POST /cashier/files/{ref}/payment     record the file-opening fee -> ACTIVE, card number, receipt
+//   POST /cashier/files/{ref}/exemption   insurance-covered (cashier) or waiver (supervisor only)
+//   GET  /cashier/payments                today's payments and totals (own payments, or all for a supervisor)
+exports.handler = async (event) => {
+  try {
+    const auth = authorize(event, ["CASHIER"], respond);
+    if (auth.error) return auth.error;
+    const actor = auth.actor;
+    const isSupervisor = actor.groups.includes("SUPERVISOR");
+
+    if (event.resource === "/cashier/payments") {
+      const qDate = event.queryStringParameters && event.queryStringParameters.date;
+      const date = qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate) ? qDate : lagosDate();
+      const res = await dynamodb
+        .query({
+          TableName: TABLE,
+          KeyConditionExpression: "PK = :pk",
+          ExpressionAttributeValues: { ":pk": `PAYMENT#${date}` },
+        })
+        .promise();
+      const items = (res.Items || []).filter((i) => isSupervisor || i.cashierId === actor.id);
+      const totals = { count: items.length, total: 0, byMethod: {} };
+      for (const i of items) {
+        totals.total += i.amount;
+        totals.byMethod[i.method] = (totals.byMethod[i.method] || 0) + i.amount;
+      }
+      return respond(200, { date, items, totals });
+    }
+
+    const ref = String((event.pathParameters && event.pathParameters.ref) || "").trim().toUpperCase();
+    const profile = await loadByRef(ref);
+    if (!profile) return respond(404, { error: "FILE_NOT_FOUND", message: "No file matches that registration reference" });
+
+    if (event.httpMethod === "GET") return respond(200, summary(profile));
+
+    const body = parseBody(event);
+    if (body === null) return respond(400, { error: "INVALID_JSON", message: "Request body must be valid JSON" });
+
+    if ((profile.fileStatus || "ACTIVE") !== "PENDING_PAYMENT") {
+      return respond(409, { error: "ALREADY_PROCESSED", message: "This file is already active" });
+    }
+
+    if (event.resource === "/cashier/files/{ref}/payment") {
+      const amount = body.amount;
+      if (!Number.isInteger(amount) || amount !== (profile.feeDue || 0)) {
+        return respond(400, {
+          error: "WRONG_AMOUNT",
+          message: `The file-opening fee is ${profile.feeDue || 0} naira. Enter exactly that amount.`,
+        });
+      }
+      if (!METHODS.includes(body.method)) {
+        return respond(400, { error: "INVALID_METHOD", message: `Payment method must be one of: ${METHODS.join(", ")}` });
+      }
+      let reference = "";
+      if (body.method !== "CASH") {
+        reference = cleanText(body.reference, 3, 50);
+        if (!reference) {
+          return respond(400, { error: "REFERENCE_REQUIRED", message: "Enter the POS or transfer reference (3 to 50 characters)" });
+        }
+      }
+
+      const date = lagosDate();
+      const receiptNo = await nextReceiptNumber(date);
+      const now = new Date().toISOString();
+      const fee = { status: "PAID", amount, method: body.method, reference, receiptNo, paidAt: now };
+
+      if (!(await activate(profile, fee, actor))) {
+        return respond(409, { error: "ALREADY_PROCESSED", message: "This file was just processed by someone else" });
+      }
+
+      await dynamodb
+        .put({
+          TableName: TABLE,
+          Item: {
+            PK: `PAYMENT#${date}`,
+            SK: `${now}#${receiptNo}`,
+            receiptNo,
+            purpose: "FILE_OPENING",
+            cardNumber: profile.cardNumber,
+            registrationRef: profile.registrationRef,
+            patientName: profile.displayName,
+            amount,
+            method: body.method,
+            reference,
+            cashierId: actor.id,
+            cashierEmail: actor.email,
+            createdAt: now,
+          },
+        })
+        .promise();
+
+      await audit(actor, "FILE_FEE_PAID", profile.cardNumber, { receiptNo, amount, method: body.method });
+      return respond(200, {
+        success: true,
+        receiptNo,
+        amount,
+        method: body.method,
+        paidAt: now,
+        name: profile.displayName,
+        cardNumber: profile.cardNumber,
+      });
+    }
+
+    if (event.resource === "/cashier/files/{ref}/exemption") {
+      const reason = body.reason;
+      const note = cleanText(body.note, 3, 200);
+      if (!note) {
+        return respond(400, { error: "NOTE_REQUIRED", message: "Enter the membership number or the reason (3 to 200 characters)" });
+      }
+      if (reason === "INSURANCE_COVERED") {
+        if (!INSURED_CATEGORIES.includes(profile.category)) {
+          return respond(400, {
+            error: "NOT_INSURED_CATEGORY",
+            message: "Only HMO, NHIA or corporate files can be marked as covered. Ask a supervisor for a waiver.",
+          });
+        }
+      } else if (reason === "WAIVER") {
+        if (!isSupervisor) {
+          return respond(403, { error: "SUPERVISOR_REQUIRED", message: "Only a supervisor can waive the fee" });
+        }
+      } else {
+        return respond(400, { error: "INVALID_REASON", message: "Reason must be INSURANCE_COVERED or WAIVER" });
+      }
+
+      const fee = { status: "EXEMPT", reason, note, exemptedAt: new Date().toISOString() };
+      if (!(await activate(profile, fee, actor))) {
+        return respond(409, { error: "ALREADY_PROCESSED", message: "This file was just processed by someone else" });
+      }
+      await audit(actor, "FILE_FEE_EXEMPTED", profile.cardNumber, { reason, note });
+      return respond(200, { success: true, name: profile.displayName, cardNumber: profile.cardNumber, reason });
+    }
+
+    return respond(404, { error: "NOT_FOUND", message: "Unknown route" });
+  } catch (error) {
+    console.error("Error in Cashier Lambda:", error);
+    return respond(500, { error: "INTERNAL_ERROR", message: "Request failed, please try again" });
+  }
+};
