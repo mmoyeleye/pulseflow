@@ -1,10 +1,7 @@
 // Shared patient-file helpers. Identical copies live in checkin/ and patient-register/.
-// A patient file is keyed by CARD NUMBER (permanent). Phone numbers are just details
-// stored on the file (one file can hold several), found through PHONE# pointer items.
-const crypto = require("crypto");
-const { v4: uuidv4 } = require("uuid");
+// A patient file is keyed by CARD NUMBER. Phone numbers are details on the file,
+// found through PHONE# pointer items.
 
-const DEPT = "GOPD";
 const CARD_RE = /^GOPD-[A-Z0-9]{6}$/;
 
 function normalizePhone(raw) {
@@ -28,30 +25,11 @@ function normalizeCard(raw) {
   return CARD_RE.test(card) ? card : null;
 }
 
-function generateCardNumber() {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto.randomBytes(6);
-  let code = "";
-  for (const b of bytes) code += alphabet[b % alphabet.length];
-  return `${DEPT}-${code}`;
-}
-
 async function getProfile(db, table, cardNumber) {
   const res = await db
     .get({ TableName: table, Key: { PK: `CARD#${cardNumber}`, SK: "PROFILE" } })
     .promise();
   return res.Item || null;
-}
-
-async function findCardsByPhone(db, table, phone) {
-  const res = await db
-    .query({
-      TableName: table,
-      KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
-      ExpressionAttributeValues: { ":pk": `PHONE#${phone}`, ":sk": "CARD#" },
-    })
-    .promise();
-  return res.Items || [];
 }
 
 async function putPhonePointer(db, table, phone, cardNumber, name) {
@@ -66,38 +44,6 @@ async function putPhonePointer(db, table, phone, cardNumber, name) {
       },
     })
     .promise();
-}
-
-async function createProfile(db, table, { name, phone, source, verified }) {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const profile = {
-      PK: "",
-      SK: "PROFILE",
-      patientId: uuidv4(),
-      cardNumber: generateCardNumber(),
-      displayName: name,
-      phones: [phone],
-      source,
-      verified,
-      createdAt: new Date().toISOString(),
-    };
-    profile.PK = `CARD#${profile.cardNumber}`;
-    try {
-      await db
-        .put({
-          TableName: table,
-          Item: profile,
-          ConditionExpression: "attribute_not_exists(PK)",
-        })
-        .promise();
-    } catch (err) {
-      if (err.code === "ConditionalCheckFailedException") continue; // card collision, try another
-      throw err;
-    }
-    await putPhonePointer(db, table, phone, profile.cardNumber, name);
-    return profile;
-  }
-  throw new Error("Could not generate a unique card number");
 }
 
 async function addPhone(db, table, profile, phone) {
@@ -119,12 +65,10 @@ async function addPhone(db, table, profile, phone) {
 }
 
 module.exports = {
-  DEPT,
   normalizePhone,
   normalizeName,
   normalizeCard,
   getProfile,
-  findCardsByPhone,
-  createProfile,
+  putPhonePointer,
   addPhone,
 };

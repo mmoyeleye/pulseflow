@@ -33,6 +33,7 @@ async function request(path, options = {}) {
     );
     err.status = response.status;
     err.code = data && data.error;
+    err.data = data;
     throw err;
   }
   return data;
@@ -75,9 +76,25 @@ export const lookupStatus = (cardNumber) =>
   });
 
 // Public: a patient opens their own file and gets a card number
-export const registerSelf = (name, phone) =>
+export const registerSelf = (payload) =>
   request("/register", {
     method: "POST",
     auth: false,
-    body: JSON.stringify({ name, phone }),
+    body: JSON.stringify(payload),
+  });
+
+// Reception: register a new patient at the desk
+export const registerPatientStaff = (payload) =>
+  request("/patients", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+// Records officer: background duplicate review
+export const listDuplicates = () => request("/duplicates");
+
+export const resolveDuplicate = (cardNumber, decision, ofCard) =>
+  request("/duplicates/" + cardNumber + "/resolve", {
+    method: "POST",
+    body: JSON.stringify({ decision, ofCard }),
   });

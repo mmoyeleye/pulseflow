@@ -3,11 +3,15 @@ import { getSession, signOut, hasRole } from "../services/auth";
 import { QueueProvider } from "../context/QueueContext";
 import LoginScreen from "./LoginScreen";
 import ReceptionCheckIn from "./ReceptionCheckIn";
+import ReceptionNewPatient from "./ReceptionNewPatient";
+import DuplicateReview from "./DuplicateReview";
 import StaffDashboard from "./StaffDashboard";
 
 const TABS = [
+  { key: "newpatient", label: "New patient", roles: ["RECEPTION"] },
   { key: "checkin", label: "Register visit", roles: ["RECEPTION"] },
   { key: "queue", label: "Queue", roles: ["CLINICIAN"] },
+  { key: "duplicates", label: "Duplicate review", roles: ["RECORDS"] },
   { key: "payments", label: "Payments", roles: ["CASHIER"] },
 ];
 
@@ -41,8 +45,10 @@ export default function StaffApp() {
         </header>
         <main className="page-content">
           {!active && <p>Your account has no role yet. Ask a supervisor to assign one.</p>}
+          {active && active.key === "newpatient" && <ReceptionNewPatient />}
           {active && active.key === "checkin" && <ReceptionCheckIn />}
           {active && active.key === "queue" && <StaffDashboard />}
+          {active && active.key === "duplicates" && <DuplicateReview />}
           {active && active.key === "payments" && <p>Payments are coming in the next phase.</p>}
         </main>
       </div>

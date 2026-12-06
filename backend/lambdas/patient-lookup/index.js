@@ -70,20 +70,33 @@ exports.handler = async (event) => {
     const profile = profileRes.Item;
     if (!profile) return notFound();
 
+    // A merged file also checks the main file's visits
+    const patientIds = [profile.patientId];
+    if (profile.mergedInto) {
+      const mainRes = await dynamodb
+        .get({ TableName: ENCOUNTERS_TABLE, Key: { PK: `CARD#${profile.mergedInto}`, SK: "PROFILE" } })
+        .promise();
+      if (mainRes.Item) patientIds.push(mainRes.Item.patientId);
+    }
+
     const today = new Date().toISOString().split("T")[0];
-    const visitRes = await dynamodb
-      .query({
-        TableName: ENCOUNTERS_TABLE,
-        KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
-        ExpressionAttributeValues: {
-          ":pk": `DEPT#${DEPT}#DATE#${today}`,
-          ":sk": `PATIENT#${profile.patientId}#`,
-        },
-        ScanIndexForward: false,
-        Limit: 1,
-      })
-      .promise();
-    const visit = visitRes.Items && visitRes.Items[0];
+    let visit = null;
+    for (const pid of patientIds) {
+      const visitRes = await dynamodb
+        .query({
+          TableName: ENCOUNTERS_TABLE,
+          KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
+          ExpressionAttributeValues: {
+            ":pk": `DEPT#${DEPT}#DATE#${today}`,
+            ":sk": `PATIENT#${pid}#`,
+          },
+          ScanIndexForward: false,
+          Limit: 1,
+        })
+        .promise();
+      const found = visitRes.Items && visitRes.Items[0];
+      if (found && (!visit || found.createdAt > visit.createdAt)) visit = found;
+    }
 
     if (!visit) {
       return respond(200, { cardNumber: card, status: "NOT_CHECKED_IN" });

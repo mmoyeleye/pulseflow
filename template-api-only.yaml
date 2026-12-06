@@ -1,4 +1,4 @@
-﻿AWSTemplateFormatVersion: "2010-09-09"
+AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: Hospital Queue MVP - API with staff authentication
 
@@ -138,6 +138,12 @@ Resources:
     Type: AWS::Cognito::UserPoolGroup
     Properties:
       GroupName: SUPERVISOR
+      UserPoolId: !Ref StaffUserPool
+
+  RecordsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: RECORDS
       UserPoolId: !Ref StaffUserPool
 
   # API Gateway
@@ -312,20 +318,40 @@ Resources:
             Auth:
               Authorizer: NONE
 
-  # Public: a patient opens their own file and gets a card number
+  # Patient registration: public self-registration (/register) and staff desk registration (/patients)
   PatientRegisterFunction:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub "hospital-queue-patient-register-${Environment}"
       CodeUri: backend/lambdas/patient-register/
       Handler: index.handler
+      Environment:
+        Variables:
+          FIELD_KEY_PARAM: !Sub "/pulseflow/${Environment}/field-key"
       Policies:
         - Version: "2012-10-17"
           Statement:
             - Effect: Allow
               Action:
+                - dynamodb:GetItem
                 - dynamodb:PutItem
+                - dynamodb:Query
               Resource: !GetAtt EncountersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/pulseflow/${Environment}/field-key"
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
       Events:
         PatientRegisterAPI:
           Type: Api
@@ -335,6 +361,46 @@ Resources:
             Method: POST
             Auth:
               Authorizer: NONE
+        StaffRegisterAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /patients
+            Method: POST
+
+  # Records officer: background review of possible duplicate files
+  DuplicateReviewFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "hospital-queue-duplicate-review-${Environment}"
+      CodeUri: backend/lambdas/duplicate-review/
+      Handler: index.handler
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+                - dynamodb:UpdateItem
+              Resource: !GetAtt EncountersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
+      Events:
+        ListDuplicatesAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /duplicates
+            Method: GET
+        ResolveDuplicateAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /duplicates/{card}/resolve
+            Method: POST
 
 Outputs:
   APIEndpoint:

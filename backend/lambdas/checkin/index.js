@@ -1,12 +1,8 @@
 const { authorize } = require("./auth");
 const {
-  DEPT,
   normalizePhone,
-  normalizeName,
   normalizeCard,
   getProfile,
-  findCardsByPhone,
-  createProfile,
   addPhone,
 } = require("./profile");
 const AWS = require("aws-sdk");
@@ -19,6 +15,7 @@ AWS.config.update({
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
 const ENCOUNTERS_TABLE = process.env.ENCOUNTERS_TABLE;
+const DEPT = "GOPD";
 const PATIENT_TYPES = ["CASH", "NHIA", "HMO", "EMERGENCY"];
 
 const corsHeaders = {
@@ -85,59 +82,27 @@ exports.handler = async (event) => {
       }
     }
 
-    // ---- Find or open the patient file ----
-    let profile = null;
-    let isNew = false;
-
-    if (body.cardNumber) {
-      const card = normalizeCard(body.cardNumber);
-      profile = card ? await getProfile(dynamodb, ENCOUNTERS_TABLE, card) : null;
-      if (!profile) {
-        return respond(404, {
-          error: "FILE_NOT_FOUND",
-          message: "No patient file matches that card number",
-        });
-      }
-      if (phone) await addPhone(dynamodb, ENCOUNTERS_TABLE, profile, phone);
-    } else {
-      const name = normalizeName(body.name);
-      if (!name) {
-        return respond(400, {
-          error: "INVALID_NAME",
-          message:
-            "Enter a card number, or a name of 2 to 100 letters to open a new file",
-        });
-      }
-      if (!phone) {
-        return respond(400, {
-          error: "INVALID_PHONE",
-          message: "Enter a valid Nigerian mobile number to open a new file",
-        });
-      }
-
-      const pointers = await findCardsByPhone(dynamodb, ENCOUNTERS_TABLE, phone);
-      const matches = pointers.filter(
-        (p) => (p.displayName || "").toLowerCase() === name.toLowerCase(),
-      );
-      if (matches.length > 1) {
-        return respond(409, {
-          error: "AMBIGUOUS_FILE",
-          message: "More than one file matches. Ask the patient for their card number.",
-        });
-      }
-      if (matches.length === 1) {
-        profile = await getProfile(dynamodb, ENCOUNTERS_TABLE, matches[0].cardNumber);
-      }
-      if (!profile) {
-        profile = await createProfile(dynamodb, ENCOUNTERS_TABLE, {
-          name,
-          phone,
-          source: "RECEPTION",
-          verified: true,
-        });
-        isNew = true;
-      }
+    // ---- The patient file must already exist (register new patients first) ----
+    if (!body.cardNumber) {
+      return respond(400, {
+        error: "CARD_REQUIRED",
+        message: "Enter the patient's card number. New patients must be registered first.",
+      });
     }
+    const card = normalizeCard(body.cardNumber);
+    let profile = card ? await getProfile(dynamodb, ENCOUNTERS_TABLE, card) : null;
+    if (profile && profile.mergedInto) {
+      // This file was merged into another one: the visit goes on the main file
+      const main = await getProfile(dynamodb, ENCOUNTERS_TABLE, profile.mergedInto);
+      if (main) profile = main;
+    }
+    if (!profile) {
+      return respond(404, {
+        error: "FILE_NOT_FOUND",
+        message: "No patient file matches that card number",
+      });
+    }
+    if (phone) await addPhone(dynamodb, ENCOUNTERS_TABLE, profile, phone);
 
     const today = new Date().toISOString().split("T")[0];
     const timestamp = new Date().toISOString();
@@ -199,6 +164,7 @@ exports.handler = async (event) => {
       phone: phone || (profile.phones && profile.phones[0]) || null,
       patientType,
       urgency,
+      recordFlag: profile.reviewStatus === "PENDING_REVIEW" ? "POSSIBLE_DUPLICATE" : undefined,
       visitDept: DEPT,
       visitReason,
       currentStage: pathwayStage,
@@ -227,7 +193,7 @@ exports.handler = async (event) => {
       success: true,
       patientId: profile.patientId,
       cardNumber: profile.cardNumber,
-      returningPatient: !isNew,
+      returningPatient: true,
       queueNumber,
       currentStage: pathwayStage,
       status: "CHECKED_IN",

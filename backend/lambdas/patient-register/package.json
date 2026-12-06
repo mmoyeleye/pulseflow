@@ -2,7 +2,7 @@
   "name": "patient-register",
   "version": "1.0.0",
   "dependencies": {
-    "aws-sdk": "^2.1693.0",
+    "aws-sdk": "^2.1692.0",
     "uuid": "^8.3.2"
   }
 }
