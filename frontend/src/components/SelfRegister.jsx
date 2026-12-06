@@ -8,14 +8,15 @@ export default function SelfRegister() {
   if (result) {
     return (
       <main className="page-content" style={{ maxWidth: 520, margin: "0 auto" }}>
-        <h2>Your file is open, {result.name}</h2>
-        <p>Your card number:</p>
-        <p style={{ fontSize: 28, fontWeight: "bold", letterSpacing: 2 }}>{result.cardNumber}</p>
+        <h2>Thank you, {result.name}</h2>
+        <p>Your registration reference:</p>
+        <p style={{ fontSize: 28, fontWeight: "bold", letterSpacing: 2 }}>{result.registrationRef}</p>
         <p>
-          This number is permanent. Save or screenshot it. Every time you visit, tell reception your
-          card number and the reason for your visit, and bring a means of ID the first time so they can
-          confirm your file. You can then use the card number here to check your place in the queue.
+          Save or screenshot this reference. Take it to the cashier and pay the file-opening fee of{" "}
+          <strong>₦{result.feeDue}</strong> (or show your insurance). After that your permanent card number is
+          issued. You can see it under "My file" using this reference and your date of birth.
         </p>
+        <p>Bring a means of ID the first time so reception can confirm your file.</p>
       </main>
     );
   }
@@ -23,7 +24,7 @@ export default function SelfRegister() {
   return (
     <main className="page-content" style={{ maxWidth: 520, margin: "0 auto" }}>
       <h2>Open your patient file</h2>
-      <p>Do this once. You will get a permanent card number.</p>
+      <p>Do this once. You will get a registration reference, then a permanent card number after the file-opening fee.</p>
       <PatientRegistrationForm mode="self" onSubmit={registerSelf} onDone={setResult} />
     </main>
   );

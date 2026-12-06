@@ -9,14 +9,17 @@ export default function ReceptionNewPatient() {
   if (result) {
     return (
       <section style={{ maxWidth: 520 }}>
-        <h2>Patient file opened</h2>
+        <h2>File started</h2>
         <p>{result.name}, age {result.age}</p>
-        <p>Card number:</p>
-        <p style={{ fontSize: 28, fontWeight: "bold", letterSpacing: 2 }}>{result.cardNumber}</p>
+        <p>Registration reference:</p>
+        <p style={{ fontSize: 28, fontWeight: "bold", letterSpacing: 2 }}>{result.registrationRef}</p>
+        <p>
+          Give this reference to the patient and send them to the cashier. The file-opening fee is{" "}
+          <strong>₦{result.feeDue}</strong>. Their card number is issued once the cashier records the payment.
+        </p>
         {result.flaggedForReview && (
           <p>A possible duplicate was noticed. The patient can carry on as normal; a records officer will check it in the background.</p>
         )}
-        <p>Give the patient their card number. Next, use "Register visit" to add them to today's queue.</p>
         <button onClick={() => { setResult(null); setFormKey(formKey + 1); }}>Register another patient</button>
       </section>
     );

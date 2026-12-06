@@ -98,3 +98,28 @@ export const resolveDuplicate = (cardNumber, decision, ofCard) =>
     method: "POST",
     body: JSON.stringify({ decision, ofCard }),
   });
+
+// Public: check a file with the registration reference + date of birth
+export const lookupFile = (registrationRef, dob) =>
+  request("/register/status", {
+    method: "POST",
+    auth: false,
+    body: JSON.stringify({ registrationRef, dob }),
+  });
+
+// Cashier desk
+export const cashierGetFile = (ref) => request("/cashier/files/" + encodeURIComponent(ref));
+
+export const cashierPay = (ref, amount, method, reference) =>
+  request("/cashier/files/" + encodeURIComponent(ref) + "/payment", {
+    method: "POST",
+    body: JSON.stringify({ amount, method, reference }),
+  });
+
+export const cashierExempt = (ref, reason, note) =>
+  request("/cashier/files/" + encodeURIComponent(ref) + "/exemption", {
+    method: "POST",
+    body: JSON.stringify({ reason, note }),
+  });
+
+export const cashierPayments = () => request("/cashier/payments");

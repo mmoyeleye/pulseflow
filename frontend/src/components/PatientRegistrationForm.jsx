@@ -203,7 +203,10 @@ export default function PatientRegistrationForm({ mode, onSubmit, onDone }) {
           <ul>
             {existing.map((c) => (
               <li key={c.cardNumber}>
-                {c.displayName}, born {c.dob || "unknown"}, card <strong>{c.cardNumber}</strong>
+                {c.displayName}, born {c.dob || "unknown"},{" "}
+                {c.fileStatus === "PENDING_PAYMENT"
+                  ? <>awaiting the file-opening fee, reference <strong>{c.registrationRef}</strong></>
+                  : <>card <strong>{c.cardNumber}</strong></>}
               </li>
             ))}
           </ul>

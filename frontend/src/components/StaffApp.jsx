@@ -5,6 +5,7 @@ import LoginScreen from "./LoginScreen";
 import ReceptionCheckIn from "./ReceptionCheckIn";
 import ReceptionNewPatient from "./ReceptionNewPatient";
 import DuplicateReview from "./DuplicateReview";
+import CashierDesk from "./CashierDesk";
 import StaffDashboard from "./StaffDashboard";
 
 const TABS = [
@@ -12,7 +13,7 @@ const TABS = [
   { key: "checkin", label: "Register visit", roles: ["RECEPTION"] },
   { key: "queue", label: "Queue", roles: ["CLINICIAN"] },
   { key: "duplicates", label: "Duplicate review", roles: ["RECORDS"] },
-  { key: "payments", label: "Payments", roles: ["CASHIER"] },
+  { key: "cashier", label: "Cashier", roles: ["CASHIER"] },
 ];
 
 export default function StaffApp() {
@@ -49,7 +50,7 @@ export default function StaffApp() {
           {active && active.key === "checkin" && <ReceptionCheckIn />}
           {active && active.key === "queue" && <StaffDashboard />}
           {active && active.key === "duplicates" && <DuplicateReview />}
-          {active && active.key === "payments" && <p>Payments are coming in the next phase.</p>}
+          {active && active.key === "cashier" && <CashierDesk />}
         </main>
       </div>
     </QueueProvider>
