@@ -465,6 +465,34 @@ Resources:
             RestApiId: !Ref HospitalQueueAPI
             Path: /cashier/payments
             Method: GET
+        CashierVoidAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/payments/{receiptNo}/void
+            Method: POST
+
+  # Supervisor: view the audit log
+  AuditLogFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "hospital-queue-audit-log-${Environment}"
+      CodeUri: backend/lambdas/audit-log/
+      Handler: index.handler
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Scan
+              Resource: !GetAtt AuditEventsTable.Arn
+      Events:
+        AuditLogAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /audit
+            Method: GET
 
 Outputs:
   APIEndpoint:
