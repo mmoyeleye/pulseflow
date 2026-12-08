@@ -6,6 +6,7 @@ import ReceptionCheckIn from "./ReceptionCheckIn";
 import ReceptionNewPatient from "./ReceptionNewPatient";
 import DuplicateReview from "./DuplicateReview";
 import CashierDesk from "./CashierDesk";
+import AuditLog from "./AuditLog";
 import StaffDashboard from "./StaffDashboard";
 
 const TABS = [
@@ -14,6 +15,7 @@ const TABS = [
   { key: "queue", label: "Queue", roles: ["CLINICIAN"] },
   { key: "duplicates", label: "Duplicate review", roles: ["RECORDS"] },
   { key: "cashier", label: "Cashier", roles: ["CASHIER"] },
+  { key: "audit", label: "Audit log", roles: [] }, // supervisors only
 ];
 
 export default function StaffApp() {
@@ -51,6 +53,7 @@ export default function StaffApp() {
           {active && active.key === "queue" && <StaffDashboard />}
           {active && active.key === "duplicates" && <DuplicateReview />}
           {active && active.key === "cashier" && <CashierDesk />}
+          {active && active.key === "audit" && <AuditLog />}
         </main>
       </div>
     </QueueProvider>
