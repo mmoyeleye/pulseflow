@@ -150,12 +150,78 @@ exports.handler = async (event) => {
         })
         .promise();
       const items = (res.Items || []).filter((i) => isSupervisor || i.cashierId === actor.id);
-      const totals = { count: items.length, total: 0, byMethod: {} };
+      const totals = { count: 0, total: 0, byMethod: {}, voidedCount: 0 };
       for (const i of items) {
+        if ((i.status || "PAID") === "VOIDED") {
+          totals.voidedCount += 1;
+          continue;
+        }
+        totals.count += 1;
         totals.total += i.amount;
         totals.byMethod[i.method] = (totals.byMethod[i.method] || 0) + i.amount;
       }
       return respond(200, { date, items, totals });
+    }
+
+    // Supervisor: void a payment recorded by mistake (the card stays active; the fee is marked voided)
+    if (event.resource === "/cashier/payments/{receiptNo}/void") {
+      if (!isSupervisor) {
+        return respond(403, { error: "SUPERVISOR_REQUIRED", message: "Only a supervisor can void a payment" });
+      }
+      const receiptNo = String((event.pathParameters && event.pathParameters.receiptNo) || "").trim().toUpperCase();
+      const m = receiptNo.match(/^RCP-(\d{4})(\d{2})(\d{2})-\d{4}$/);
+      if (!m) return respond(400, { error: "INVALID_RECEIPT", message: "Invalid receipt number" });
+      const body = parseBody(event);
+      if (body === null) return respond(400, { error: "INVALID_JSON", message: "Request body must be valid JSON" });
+      const reason = cleanText(body.reason, 5, 200);
+      if (!reason) return respond(400, { error: "REASON_REQUIRED", message: "Enter the reason for voiding (5 to 200 characters)" });
+
+      const day = await dynamodb
+        .query({
+          TableName: TABLE,
+          KeyConditionExpression: "PK = :pk",
+          ExpressionAttributeValues: { ":pk": `PAYMENT#${m[1]}-${m[2]}-${m[3]}` },
+        })
+        .promise();
+      const payment = (day.Items || []).find((i) => i.receiptNo === receiptNo);
+      if (!payment) return respond(404, { error: "RECEIPT_NOT_FOUND", message: "No payment has that receipt number" });
+
+      const now = new Date().toISOString();
+      try {
+        await dynamodb
+          .update({
+            TableName: TABLE,
+            Key: { PK: payment.PK, SK: payment.SK },
+            UpdateExpression: "SET #st = :voided, voidedAt = :at, voidedBy = :by, voidReason = :r",
+            ConditionExpression: "attribute_not_exists(#st) OR #st = :paid",
+            ExpressionAttributeNames: { "#st": "status" },
+            ExpressionAttributeValues: { ":voided": "VOIDED", ":paid": "PAID", ":at": now, ":by": actor.id, ":r": reason },
+          })
+          .promise();
+      } catch (err) {
+        if (err.code === "ConditionalCheckFailedException") {
+          return respond(409, { error: "ALREADY_VOIDED", message: "This payment was already voided" });
+        }
+        throw err;
+      }
+
+      const prof = await dynamodb
+        .get({ TableName: TABLE, Key: { PK: `CARD#${payment.cardNumber}`, SK: "PROFILE" } })
+        .promise();
+      if (prof.Item) {
+        await dynamodb
+          .update({
+            TableName: TABLE,
+            Key: { PK: `CARD#${payment.cardNumber}`, SK: "PROFILE" },
+            UpdateExpression: "SET fee = :fee",
+            ExpressionAttributeValues: {
+              ":fee": { ...(prof.Item.fee || {}), status: "VOIDED", voidedAt: now, voidReason: reason },
+            },
+          })
+          .promise();
+      }
+      await audit(actor, "PAYMENT_VOIDED", payment.cardNumber, { receiptNo, amount: payment.amount, reason });
+      return respond(200, { success: true, receiptNo, amount: payment.amount, message: "Voided. Refund the patient if the money was taken." });
     }
 
     const ref = String((event.pathParameters && event.pathParameters.ref) || "").trim().toUpperCase();
@@ -172,6 +238,13 @@ exports.handler = async (event) => {
     }
 
     if (event.resource === "/cashier/files/{ref}/payment") {
+      // An HMO/NHIA/corporate patient is normally covered. Taking cash from them must be a deliberate choice.
+      if (INSURED_CATEGORIES.includes(profile.category) && body.confirmSelfPay !== true) {
+        return respond(409, {
+          error: "INSURED_CONFIRM_REQUIRED",
+          message: `This patient is registered as ${profile.category}. Activate as insurance-covered, or confirm that the patient chose to pay themselves.`,
+        });
+      }
       const amount = body.amount;
       if (!Number.isInteger(amount) || amount !== (profile.feeDue || 0)) {
         return respond(400, {
@@ -206,6 +279,7 @@ exports.handler = async (event) => {
             PK: `PAYMENT#${date}`,
             SK: `${now}#${receiptNo}`,
             receiptNo,
+            status: "PAID",
             purpose: "FILE_OPENING",
             cardNumber: profile.cardNumber,
             registrationRef: profile.registrationRef,
