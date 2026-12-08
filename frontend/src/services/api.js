@@ -110,10 +110,10 @@ export const lookupFile = (registrationRef, dob) =>
 // Cashier desk
 export const cashierGetFile = (ref) => request("/cashier/files/" + encodeURIComponent(ref));
 
-export const cashierPay = (ref, amount, method, reference) =>
+export const cashierPay = (ref, amount, method, reference, confirmSelfPay = false) =>
   request("/cashier/files/" + encodeURIComponent(ref) + "/payment", {
     method: "POST",
-    body: JSON.stringify({ amount, method, reference }),
+    body: JSON.stringify({ amount, method, reference, confirmSelfPay }),
   });
 
 export const cashierExempt = (ref, reason, note) =>
@@ -123,3 +123,18 @@ export const cashierExempt = (ref, reason, note) =>
   });
 
 export const cashierPayments = () => request("/cashier/payments");
+
+// Supervisor: void a mistaken payment
+export const cashierVoid = (receiptNo, reason) =>
+  request("/cashier/payments/" + encodeURIComponent(receiptNo) + "/void", {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+
+// Supervisor: audit log
+export const listAudit = (params = {}) => {
+  const q = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => v && q.set(k, v));
+  const qs = q.toString();
+  return request("/audit" + (qs ? "?" + qs : ""));
+};
