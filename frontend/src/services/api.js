@@ -138,3 +138,5 @@ export const listAudit = (params = {}) => {
   const qs = q.toString();
   return request("/audit" + (qs ? "?" + qs : ""));
 };
+
+export const listMyActivity = () => listAudit({ mine: "true", limit: 100 });

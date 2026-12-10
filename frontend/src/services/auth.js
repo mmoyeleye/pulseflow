@@ -95,7 +95,12 @@ export function getSession() {
   if (!tokens) return null;
   try {
     const claims = decode(tokens.idToken);
-    return { email: claims.email, groups: claims["cognito:groups"] || [] };
+    return {
+      id: claims.sub,
+      email: claims.email,
+      name: claims.name || [claims.given_name, claims.family_name].filter(Boolean).join(" "),
+      groups: claims["cognito:groups"] || [],
+    };
   } catch (e) {
     return null;
   }

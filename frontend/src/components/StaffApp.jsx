@@ -8,6 +8,7 @@ import DuplicateReview from "./DuplicateReview";
 import CashierDesk from "./CashierDesk";
 import AuditLog from "./AuditLog";
 import StaffDashboard from "./StaffDashboard";
+import MyAccount from "./MyAccount";
 
 const TABS = [
   { key: "newpatient", label: "New patient", roles: ["RECEPTION"] },
@@ -16,6 +17,7 @@ const TABS = [
   { key: "duplicates", label: "Duplicate review", roles: ["RECORDS"] },
   { key: "cashier", label: "Cashier", roles: ["CASHIER"] },
   { key: "audit", label: "Audit log", roles: [] }, // supervisors only
+  { key: "account", label: "My account", roles: null },
 ];
 
 export default function StaffApp() {
@@ -30,7 +32,7 @@ export default function StaffApp() {
 
   if (!session) return <LoginScreen />;
 
-  const tabs = TABS.filter((t) => hasRole(session.groups, t.roles));
+  const tabs = TABS.filter((t) => t.roles === null || hasRole(session.groups, t.roles));
   const active = tabs.find((t) => t.key === tab) || tabs[0];
 
   return (
@@ -54,6 +56,7 @@ export default function StaffApp() {
           {active && active.key === "duplicates" && <DuplicateReview />}
           {active && active.key === "cashier" && <CashierDesk />}
           {active && active.key === "audit" && <AuditLog />}
+          {active && active.key === "account" && <MyAccount session={session} />}
         </main>
       </div>
     </QueueProvider>

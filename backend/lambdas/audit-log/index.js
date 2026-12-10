@@ -1,5 +1,5 @@
 const AWS = require("aws-sdk");
-const { authorize } = require("./auth");
+const { authorize, getActor } = require("./auth");
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
 const AUDIT_TABLE = process.env.AUDIT_TABLE;
@@ -14,20 +14,31 @@ const respond = (statusCode, body) => ({
   body: JSON.stringify(body),
 });
 
-// SUPERVISOR only. GET /audit?card=GOPD-XXXXXX&action=PAYMENT_VOIDED&limit=100
+// Staff can read only their own activity with ?mine=true; the full audit log is supervisor-only.
 // Reads the audit table with a scan, which is fine at pilot size. At hospital scale we would add
 // an index by time.
 exports.handler = async (event) => {
   try {
-    const auth = authorize(event, [], respond); // empty list: only SUPERVISOR passes
-    if (auth.error) return auth.error;
-
     const q = event.queryStringParameters || {};
+    const mine = q.mine === "true";
+    let actor;
+    if (mine) {
+      actor = getActor(event);
+      if (!actor) return respond(401, { error: "UNAUTHENTICATED", message: "Sign in required" });
+    } else {
+      const auth = authorize(event, [], respond); // empty list: only SUPERVISOR passes
+      if (auth.error) return auth.error;
+    }
+
     const limit = Math.min(Math.max(parseInt(q.limit, 10) || 100, 1), 500);
 
     const names = {};
     const values = {};
     const filters = [];
+    if (mine) {
+      filters.push("actorId = :actorId");
+      values[":actorId"] = actor.id;
+    }
     if (q.card && /^GOPD-[A-Z0-9]{6}$/.test(q.card.toUpperCase())) {
       filters.push("cardNumber = :card");
       values[":card"] = q.card.toUpperCase();
