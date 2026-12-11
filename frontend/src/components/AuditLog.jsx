@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { listAudit } from "../services/api";
 
 const ACTIONS = [
+  "PATIENT_CHECKED_IN",
+  "PATIENT_CALLED",
+  "VISIT_COMPLETED",
   "PROFILE_CREATED",
   "FILE_FEE_PAID",
   "FILE_FEE_EXEMPTED",

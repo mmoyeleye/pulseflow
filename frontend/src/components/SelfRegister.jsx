@@ -1,9 +1,19 @@
 import { useState } from "react";
 import { registerSelf } from "../services/api";
+import { getPatientSession } from "../services/auth";
 import PatientRegistrationForm from "./PatientRegistrationForm";
 
 export default function SelfRegister() {
   const [result, setResult] = useState(null);
+  const session = getPatientSession();
+  if (!session) {
+    return (
+      <main className="page-content" style={{ maxWidth: 520, margin: "0 auto" }}>
+        <h2>Patient sign-in required</h2>
+        <p>Create or sign in to your patient account before opening a file.</p>
+      </main>
+    );
+  }
 
   if (result) {
     return (
@@ -25,7 +35,7 @@ export default function SelfRegister() {
     <main className="page-content" style={{ maxWidth: 520, margin: "0 auto" }}>
       <h2>Open your patient file</h2>
       <p>Do this once. You will get a registration reference, then a permanent card number after the file-opening fee.</p>
-      <PatientRegistrationForm mode="self" onSubmit={registerSelf} onDone={setResult} />
+      <PatientRegistrationForm mode="self" defaultEmail={session.email} onSubmit={registerSelf} onDone={setResult} />
     </main>
   );
 }

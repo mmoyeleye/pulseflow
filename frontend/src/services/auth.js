@@ -1,6 +1,8 @@
 const REGION = import.meta.env.VITE_COGNITO_REGION;
 const CLIENT_ID = import.meta.env.VITE_COGNITO_CLIENT_ID;
 const KEY = "pf_auth";
+const PATIENT_CLIENT_ID = import.meta.env.VITE_PATIENT_COGNITO_CLIENT_ID;
+const PATIENT_KEY = "pf_patient_auth";
 
 function notify() {
   window.dispatchEvent(new Event("pf-auth-change"));
@@ -20,6 +22,24 @@ function friendly(data) {
 }
 
 async function cognito(target, body) {
+  const res = await fetch("https://cognito-idp." + REGION + ".amazonaws.com/", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-amz-json-1.1",
+      "X-Amz-Target": "AWSCognitoIdentityProviderService." + target,
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(friendly(data));
+    err.code = data.__type;
+    throw err;
+  }
+  return data;
+}
+
+async function patientCognito(target, body) {
   const res = await fetch("https://cognito-idp." + REGION + ".amazonaws.com/", {
     method: "POST",
     headers: {
@@ -83,6 +103,92 @@ export async function completeNewPassword(email, newPassword, session) {
   });
   saveTokens(data.AuthenticationResult);
   return { ok: true };
+}
+
+export async function signUpPatient(email, password, name) {
+  return patientCognito("SignUp", {
+    ClientId: PATIENT_CLIENT_ID,
+    Username: email.trim(),
+    Password: password,
+    UserAttributes: [
+      { Name: "email", Value: email.trim() },
+      ...(name ? [{ Name: "name", Value: name }] : []),
+    ],
+  });
+}
+
+export async function confirmPatientSignUp(email, code) {
+  return patientCognito("ConfirmSignUp", {
+    ClientId: PATIENT_CLIENT_ID,
+    Username: email.trim(),
+    ConfirmationCode: code.trim(),
+  });
+}
+
+export async function signInPatient(email, password) {
+  const data = await patientCognito("InitiateAuth", {
+    AuthFlow: "USER_PASSWORD_AUTH",
+    ClientId: PATIENT_CLIENT_ID,
+    AuthParameters: { USERNAME: email, PASSWORD: password },
+  });
+  savePatientTokens(data.AuthenticationResult);
+  return { ok: true };
+}
+
+function savePatientTokens(result, previousRefresh) {
+  const tokens = {
+    idToken: result.IdToken,
+    expiresAt: Date.now() + result.ExpiresIn * 1000,
+    refreshToken: result.RefreshToken || previousRefresh,
+  };
+  sessionStorage.setItem(PATIENT_KEY, JSON.stringify(tokens));
+  notify();
+}
+
+function readPatientTokens() {
+  try {
+    return JSON.parse(sessionStorage.getItem(PATIENT_KEY));
+  } catch (e) {
+    return null;
+  }
+}
+
+export function getPatientSession() {
+  const tokens = readPatientTokens();
+  if (!tokens) return null;
+  try {
+    const claims = decode(tokens.idToken);
+    return {
+      id: claims.sub,
+      email: claims.email,
+      name: claims.name || "",
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+export async function getPatientIdToken() {
+  const tokens = readPatientTokens();
+  if (!tokens) return null;
+  if (tokens.expiresAt - Date.now() > 60000) return tokens.idToken;
+  try {
+    const data = await patientCognito("InitiateAuth", {
+      AuthFlow: "REFRESH_TOKEN_AUTH",
+      ClientId: PATIENT_CLIENT_ID,
+      AuthParameters: { REFRESH_TOKEN: tokens.refreshToken },
+    });
+    savePatientTokens(data.AuthenticationResult, tokens.refreshToken);
+    return data.AuthenticationResult.IdToken;
+  } catch (e) {
+    signOutPatient();
+    return null;
+  }
+}
+
+export function signOutPatient() {
+  sessionStorage.removeItem(PATIENT_KEY);
+  notify();
 }
 
 export function signOut() {

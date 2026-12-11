@@ -10,6 +10,7 @@ const initial = {
   fullName: "",
   dob: "",
   sex: "",
+  email: "",
   phone: "",
   altPhone: "",
   address: "",
@@ -37,8 +38,8 @@ function ageFromDob(dob) {
 const errStyle = { color: "#b91c1c", fontSize: 13 };
 
 // mode "self": the patient fills it in. mode "staff": reception fills it in with the patient.
-export default function PatientRegistrationForm({ mode, onSubmit, onDone }) {
-  const [form, setForm] = useState(initial);
+export default function PatientRegistrationForm({ mode, onSubmit, onDone, defaultEmail = "" }) {
+  const [form, setForm] = useState({ ...initial, email: defaultEmail });
   const [fieldErrors, setFieldErrors] = useState({});
   const [error, setError] = useState("");
   const [existing, setExisting] = useState(null);
@@ -118,6 +119,10 @@ export default function PatientRegistrationForm({ mode, onSubmit, onDone }) {
           </select>
         </label>
         {fe("sex")}
+        <label>Email address{staff ? " (optional)" : ""}
+          <input type="email" value={form.email} onChange={set("email")} />
+        </label>
+        {fe("email")}
         <label>Phone number<input type="tel" value={form.phone} onChange={set("phone")} /></label>
         {fe("phone")}
         <label>Alternative phone number (optional)

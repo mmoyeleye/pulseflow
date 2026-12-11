@@ -1,13 +1,13 @@
-import { getIdToken, signOut } from "./auth";
+import { getIdToken, getPatientIdToken, signOut, signOutPatient } from "./auth";
 
 const API_URL = import.meta.env.VITE_API_URL;
 
 async function request(path, options = {}) {
-  const { auth, ...rest } = options;
+  const { auth, patient, ...rest } = options;
   const headers = { "Content-Type": "application/json" };
 
   if (auth !== false) {
-    const token = await getIdToken();
+    const token = patient ? await getPatientIdToken() : await getIdToken();
     if (!token) {
       const err = new Error("Please sign in");
       err.status = 401;
@@ -27,7 +27,10 @@ async function request(path, options = {}) {
   }
 
   if (!response.ok) {
-    if (response.status === 401 && auth !== false) signOut();
+    if (response.status === 401 && auth !== false) {
+      if (patient) signOutPatient();
+      else signOut();
+    }
     const err = new Error(
       (data && data.message) || "Request failed (" + response.status + ")",
     );
@@ -79,7 +82,7 @@ export const lookupStatus = (cardNumber) =>
 export const registerSelf = (payload) =>
   request("/register", {
     method: "POST",
-    auth: false,
+    patient: true,
     body: JSON.stringify(payload),
   });
 
@@ -106,6 +109,12 @@ export const lookupFile = (registrationRef, dob) =>
     auth: false,
     body: JSON.stringify({ registrationRef, dob }),
   });
+
+export const getMyPatientProfile = () =>
+  request("/patient/profile", { patient: true });
+
+export const getMyPatientHistory = () =>
+  request("/patient/history", { patient: true });
 
 // Cashier desk
 export const cashierGetFile = (ref) => request("/cashier/files/" + encodeURIComponent(ref));

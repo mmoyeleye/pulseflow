@@ -10,13 +10,17 @@ const when = (iso) =>
 
 export default function MyAccount({ session }) {
   const [activity, setActivity] = useState(null);
+  const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     let active = true;
     listMyActivity()
       .then((data) => {
-        if (active) setActivity(data.items || []);
+        if (active) {
+          setActivity(data.items || []);
+          setTruncated(Boolean(data.truncated));
+        }
       })
       .catch((err) => {
         if (active) setError(err.message);
@@ -41,6 +45,7 @@ export default function MyAccount({ session }) {
           <dt>Role</dt>
           <dd style={{ margin: 0 }}>{roles}</dd>
         </dl>
+        {!session.groups.length && <p>Ask a supervisor to assign an operational role to your account.</p>}
       </section>
 
       <section aria-labelledby="activity-heading" style={{ marginTop: 28 }}>
@@ -61,6 +66,7 @@ export default function MyAccount({ session }) {
             ))}
           </ol>
         )}
+        {truncated && <p>Showing only the latest activity available. Older entries were omitted.</p>}
       </section>
     </section>
   );
