@@ -2,7 +2,7 @@
 
 A lightweight, offline-capable queue system for Nigerian public-hospital General Outpatient Departments (GOPD) — built to replace paper queue slips and shouted names with a shared, priority-ordered view that patients, reception and clinical staff all see in real time.
 
-> **Status:** working MVP, tested at 200 check-ins/day. Not yet authenticated — see [Security & Known Limitations](#security--known-limitations) before using this with real patient data.
+> **Status:** working MVP with Cognito-authenticated staff access, tested at 200 check-ins/day. See [Security & Known Limitations](#security--known-limitations) before using this with real patient data.
 
 ---
 
@@ -15,6 +15,7 @@ Public-hospital GOPDs in Nigeria commonly run on paper folders and tally numbers
 - **Patients** check in once with a name and phone number, get a permanent card number, and can look up their live queue position and estimated wait from any browser.
 - **Reception** registers a patient in under a minute, with validation against duplicate same-day check-ins and malformed phone numbers.
 - **Clinical staff** see one shared, priority-ordered queue — emergency patients are always shown ahead of routine ones — and call the next patient or mark a consultation complete with a single tap. A version-checked conditional update means two staff members can never call or complete the same patient twice.
+- **Staff accounts** sign in with their email and can view their account profile and recorded activity; supervisors can view the full audit log. Staff accounts are provisioned by an administrator.
 - **The whole app works offline.** It installs as a Progressive Web App; a dropped connection queues a Call Next or Mark Completed action locally and syncs it automatically the moment the connection returns, with no action lost and no re-entry needed.
 
 ## Architecture
@@ -91,6 +92,7 @@ docs/                     # Architecture, API reference, deployment guide, user 
 | `GET /patients/{id}`           | A single patient's current status and queue position             |
 | `POST /queue/{dept}/call-next` | Call the next eligible patient (conditional update, race-safe)   |
 | `PATCH /patients/{id}/status`  | Mark a called patient's consultation completed (version-checked) |
+| `GET /audit?mine=true`         | View the signed-in staff member's recorded activity             |
 
 Full request/response shapes and error codes: [`docs/GOPD-Architecture-and-API-Reference.docx`](docs/GOPD-Architecture-and-API-Reference.docx).
 
@@ -104,13 +106,13 @@ There is no automated unit or integration test suite yet — testing to date has
 
 This is a working prototype, not a production system. Before it touches real patient data:
 
-- **No authentication.** The API accepts requests from any origin with no login — acceptable for a local, trusted-network prototype only.
+- **Patient authentication is being deployed.** Staff APIs use Cognito role checks, while patient accounts use a separate email-based Cognito pool for profile and history access. Public file status and queue lookup remain intentionally limited to avoid exposing patient details.
 - **Offline check-in isn't queued.** Only _Call Next_ and _Mark Completed_ are offline-capable; registering a new patient still requires a live connection.
 - **Emergency priority is self-selected**, not confirmed by a clinician at triage — a receptionist's selection goes straight to top-of-queue.
 - **Date handling uses UTC**, so visits between midnight and 1am Lagos time can fall on the "wrong" day.
 - **Status lookup only searches today's visits**, and there's no lookup by card number yet.
 - **Patient details aren't masked** on the staff dashboard — name and phone number are shown together on the same card.
-- No role-based access, no audit trail, no supervisor/conflict-resolution tooling, and no automated test suite.
+- **Activity history** shows audited profile, file, payment, duplicate-review, check-in, call, and visit-completion actions. Staff access is role-based, with supervisor audit access, but there is no automated test suite.
 
 The full, longer list — including what the original research PRD called for versus what the 14-day build actually shipped — is in [`docs/GOPD-Final-Project-Report.docx`](docs/GOPD-Final-Project-Report.docx).
 
