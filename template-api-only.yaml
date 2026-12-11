@@ -114,6 +114,36 @@ Resources:
       AccessTokenValidity: 1
       RefreshTokenValidity: 12
 
+  PatientUserPool:
+    Type: AWS::Cognito::UserPool
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserPoolName: !Sub "hospital-queue-patients-${Environment}"
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 10
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+
+  PatientUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub "hospital-queue-patient-web-${Environment}"
+      UserPoolId: !Ref PatientUserPool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      AllowedOAuthFlowsUserPoolClient: false
+
   ReceptionGroup:
     Type: AWS::Cognito::UserPoolGroup
     Properties:
@@ -189,6 +219,10 @@ Resources:
             UserPoolArn: !GetAtt StaffUserPool.Arn
             Identity:
               Header: Authorization
+          PatientAuthorizer:
+            UserPoolArn: !GetAtt PatientUserPool.Arn
+            Identity:
+              Header: Authorization
       GatewayResponses:
         DEFAULT_4XX:
           ResponseParameters:
@@ -218,6 +252,10 @@ Resources:
                 - dynamodb:UpdateItem
                 - dynamodb:Query
               Resource: !GetAtt EncountersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
       Events:
         CheckInAPI:
           Type: Api
@@ -276,6 +314,10 @@ Resources:
               Resource:
                 - !GetAtt EncountersTable.Arn
                 - !Sub "${EncountersTable.Arn}/index/GSI1"
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
       Events:
         CallNextAPI:
           Type: Api
@@ -298,6 +340,10 @@ Resources:
                 - dynamodb:Query
                 - dynamodb:UpdateItem
               Resource: !GetAtt EncountersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
       Events:
         UpdateStatusAPI:
           Type: Api
@@ -337,6 +383,8 @@ Resources:
         Variables:
           FIELD_KEY_PARAM: !Sub "/pulseflow/${Environment}/field-key"
           FILE_FEE_NAIRA: !Ref FileOpeningFee
+          ENCOUNTERS_TABLE: !Ref EncountersTable
+          AUDIT_TABLE: !Ref AuditEventsTable
       Policies:
         - Version: "2012-10-17"
           Statement:
@@ -345,10 +393,12 @@ Resources:
                 - dynamodb:GetItem
                 - dynamodb:PutItem
                 - dynamodb:Query
+                - dynamodb:Scan
               Resource: !GetAtt EncountersTable.Arn
             - Effect: Allow
               Action:
                 - dynamodb:PutItem
+                - dynamodb:Scan
               Resource: !GetAtt AuditEventsTable.Arn
             - Effect: Allow
               Action:
@@ -369,7 +419,7 @@ Resources:
             Path: /register
             Method: POST
             Auth:
-              Authorizer: NONE
+              Authorizer: PatientAuthorizer
         StaffRegisterAPI:
           Type: Api
           Properties:
@@ -384,6 +434,22 @@ Resources:
             Method: POST
             Auth:
               Authorizer: NONE
+        PatientProfileAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /patient/profile
+            Method: GET
+            Auth:
+              Authorizer: PatientAuthorizer
+        PatientHistoryAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /patient/history
+            Method: GET
+            Auth:
+              Authorizer: PatientAuthorizer
 
   # Records officer: background review of possible duplicate files
   DuplicateReviewFunction:
@@ -513,3 +579,9 @@ Outputs:
   StaffUserPoolClientId:
     Description: Cognito app client used by the web app
     Value: !Ref StaffUserPoolClient
+  PatientUserPoolId:
+    Description: Cognito user pool for patient email accounts
+    Value: !Ref PatientUserPool
+  PatientUserPoolClientId:
+    Description: Cognito app client used by the patient web app
+    Value: !Ref PatientUserPoolClient
