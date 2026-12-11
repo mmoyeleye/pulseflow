@@ -1,8 +1,10 @@
 const { authorize } = require("./auth");
+const { randomUUID } = require("crypto");
 const AWS = require("aws-sdk");
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
 const TABLE = process.env.ENCOUNTERS_TABLE;
+const AUDIT_TABLE = process.env.AUDIT_TABLE;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -59,6 +61,7 @@ exports.handler = async (event) => {
     // has just called this patient, the update fails and we move to the next one.
     for (const candidate of waiting) {
       try {
+        const at = new Date().toISOString();
         const result = await dynamodb
           .update({
             TableName: TABLE,
@@ -70,8 +73,8 @@ exports.handler = async (event) => {
             ExpressionAttributeValues: {
               ":called": "CALLED",
               ":waiting": "CHECKED_IN",
-              ":now": new Date().toISOString(),
-              ":by": "actor.id",
+              ":now": at,
+              ":by": actor.id,
               ":one": 1,
             },
             ReturnValues: "ALL_NEW",
@@ -79,6 +82,21 @@ exports.handler = async (event) => {
           .promise();
 
         const p = result.Attributes;
+        await dynamodb
+          .put({
+            TableName: AUDIT_TABLE,
+            Item: {
+              auditId: randomUUID(),
+              at,
+              actorId: actor.id,
+              actorEmail: actor.email,
+              action: "PATIENT_CALLED",
+              cardNumber: p.cardNumber || null,
+              detail: { patientId: p.patientId, queueNumber: p.queueNumber },
+            },
+          })
+          .promise();
+
         return respond(200, {
           success: true,
           patientId: p.patientId,

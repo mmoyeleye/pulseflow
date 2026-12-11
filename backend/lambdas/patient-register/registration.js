@@ -52,11 +52,18 @@ function validateContact(raw, key, errors, required) {
   return name && phone && relationship ? { name, relationship, phone } : null;
 }
 
-function validate(body) {
+function validate(body, requireEmail = false) {
   const errors = {};
 
   const fullName = normalizeName(body.fullName);
   if (!fullName) errors.fullName = "Name must be 2 to 100 letters (spaces, apostrophes, hyphens and full stops allowed)";
+
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (requireEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    errors.email = "Enter a valid email address";
+  } else if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    errors.email = "Enter a valid email address";
+  }
 
   const dob = isValidDob(body.dob) ? body.dob : null;
   if (!dob) errors.dob = "Enter a valid date of birth that is not in the future";
@@ -120,7 +127,7 @@ function validate(body) {
   return {
     errors,
     value: {
-      fullName, dob, age, sex, phone, altPhone, phones, address,
+      fullName, dob, age, sex, email, phone, altPhone, phones, address,
       occupation: occupation || "",
       nin, idType, category,
       conditions: conditions || "",
@@ -289,6 +296,9 @@ async function createPatientFile(db, table, value, ninHash, ctx) {
       phones: value.phones,
       address: value.address,
       occupation: value.occupation || undefined,
+      email: value.email || undefined,
+      ownerId: ctx.ownerId || undefined,
+      ownerEmail: ctx.ownerEmail || undefined,
       idType: value.idType,
       category: value.category,
       ninEnc,
@@ -330,6 +340,22 @@ async function createPatientFile(db, table, value, ninHash, ctx) {
     }
 
     const pointerWrites = value.phones.map((p) => putPhonePointer(db, table, p, cardNumber, value.fullName));
+    if (ctx.ownerEmail) {
+      pointerWrites.push(
+        db
+          .put({
+            TableName: table,
+            Item: {
+              PK: `EMAIL#${ctx.ownerEmail}`,
+              SK: `CARD#${cardNumber}`,
+              cardNumber,
+              ownerId: ctx.ownerId,
+              displayName: value.fullName,
+            },
+          })
+          .promise(),
+      );
+    }
     pointerWrites.push(
       db
         .put({

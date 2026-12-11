@@ -1,4 +1,5 @@
 const { authorize } = require("./auth");
+const { randomUUID } = require("crypto");
 const {
   normalizePhone,
   normalizeCard,
@@ -15,6 +16,7 @@ AWS.config.update({
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
 const ENCOUNTERS_TABLE = process.env.ENCOUNTERS_TABLE;
+const AUDIT_TABLE = process.env.AUDIT_TABLE;
 const DEPT = "GOPD";
 const PATIENT_TYPES = ["CASH", "NHIA", "HMO", "EMERGENCY"];
 
@@ -190,6 +192,21 @@ exports.handler = async (event) => {
 
     await dynamodb
       .put({ TableName: ENCOUNTERS_TABLE, Item: encounter })
+      .promise();
+
+    await dynamodb
+      .put({
+        TableName: AUDIT_TABLE,
+        Item: {
+          auditId: randomUUID(),
+          at: timestamp,
+          actorId: actor.id,
+          actorEmail: actor.email,
+          action: "PATIENT_CHECKED_IN",
+          cardNumber: profile.cardNumber,
+          detail: { patientId: profile.patientId, queueNumber, patientType },
+        },
+      })
       .promise();
 
     console.log(

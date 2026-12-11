@@ -22,4 +22,4 @@ function authorize(event, allowedRoles, respond) {
   return { actor };
 }
 
-module.exports = { authorize, getActor };
+module.exports = { authorize, getActor, getClaims };

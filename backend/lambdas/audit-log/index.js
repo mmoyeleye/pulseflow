@@ -16,7 +16,7 @@ const respond = (statusCode, body) => ({
 
 // Staff can read only their own activity with ?mine=true; the full audit log is supervisor-only.
 // Reads the audit table with a scan, which is fine at pilot size. At hospital scale we would add
-// an index by time.
+// an index by actor and time.
 exports.handler = async (event) => {
   try {
     const q = event.queryStringParameters || {};
