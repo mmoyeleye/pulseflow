@@ -57,9 +57,16 @@ sam deploy --template-file .aws-sam/build/template.yaml \
 # 2. Configure and run the frontend
 cd frontend
 npm install
-echo "VITE_API_URL=<APIEndpoint from the deploy output>" > .env.local
+cat > .env.local <<'EOF'
+VITE_API_URL=<APIEndpoint output>
+VITE_COGNITO_REGION=<AWS region>
+VITE_COGNITO_CLIENT_ID=<StaffUserPoolClientId output>
+VITE_PATIENT_COGNITO_CLIENT_ID=<PatientUserPoolClientId output>
+EOF
 npm run dev
 ```
+
+Patient account signup uses the separate patient user pool; do not use the staff client ID for `VITE_PATIENT_COGNITO_CLIENT_ID`. Restart Vite after changing `.env.local`.
 
 Full step-by-step instructions, plus a troubleshooting section for every deployment error actually hit while building this (missing GSI, CORS, stale API URLs, `uuid` ESM issues, throttling) are in [`docs/GOPD-Deployment-Guide.docx`](docs/GOPD-Deployment-Guide.docx).
 
