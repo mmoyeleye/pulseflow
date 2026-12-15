@@ -1,8 +1,10 @@
 const { authorize } = require("./auth");
+const { randomUUID } = require("crypto");
 const AWS = require("aws-sdk");
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
 const TABLE = process.env.ENCOUNTERS_TABLE;
+const AUDIT_TABLE = process.env.AUDIT_TABLE;
 const DEPT = "GOPD";
 
 const corsHeaders = {
@@ -80,6 +82,7 @@ exports.handler = async (event) => {
     }
 
     try {
+      const at = new Date().toISOString();
       const result = await dynamodb
         .update({
           TableName: TABLE,
@@ -92,11 +95,26 @@ exports.handler = async (event) => {
             ":completed": "COMPLETED",
             ":called": "CALLED",
             ":expected": expectedVersion,
-            ":now": new Date().toISOString(),
-            ":by": "actor.id",
+            ":now": at,
+            ":by": actor.id,
             ":one": 1,
           },
           ReturnValues: "ALL_NEW",
+        })
+        .promise();
+
+      await dynamodb
+        .put({
+          TableName: AUDIT_TABLE,
+          Item: {
+            auditId: randomUUID(),
+            at,
+            actorId: actor.id,
+            actorEmail: actor.email,
+            action: "VISIT_COMPLETED",
+            cardNumber: result.Attributes.cardNumber || null,
+            detail: { patientId, queueNumber: result.Attributes.queueNumber },
+          },
         })
         .promise();
 

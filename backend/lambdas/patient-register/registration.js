@@ -52,11 +52,18 @@ function validateContact(raw, key, errors, required) {
   return name && phone && relationship ? { name, relationship, phone } : null;
 }
 
-function validate(body) {
+function validate(body, requireEmail = false) {
   const errors = {};
 
   const fullName = normalizeName(body.fullName);
   if (!fullName) errors.fullName = "Name must be 2 to 100 letters (spaces, apostrophes, hyphens and full stops allowed)";
+
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (requireEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    errors.email = "Enter a valid email address";
+  } else if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    errors.email = "Enter a valid email address";
+  }
 
   const dob = isValidDob(body.dob) ? body.dob : null;
   if (!dob) errors.dob = "Enter a valid date of birth that is not in the future";
@@ -120,7 +127,7 @@ function validate(body) {
   return {
     errors,
     value: {
-      fullName, dob, age, sex, phone, altPhone, phones, address,
+      fullName, dob, age, sex, email, phone, altPhone, phones, address,
       occupation: occupation || "",
       nin, idType, category,
       conditions: conditions || "",
@@ -210,6 +217,8 @@ async function findCandidates(db, table, value, ninHash) {
       displayName: profile.displayName,
       dob: profile.dob || null,
       sex: profile.sex || null,
+      fileStatus: profile.fileStatus || "ACTIVE",
+      registrationRef: profile.registrationRef || null,
       reasons,
       strong: f.nin || (f.dob && f.phone),
     });
@@ -219,6 +228,45 @@ async function findCandidates(db, table, value, ninHash) {
 }
 
 // ---------- creating the file ----------
+
+function generateRef() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.randomBytes(6);
+  let code = "";
+  for (const b of bytes) code += alphabet[b % alphabet.length];
+  return `REG-${code}`;
+}
+
+// Reserve a unique registration reference for a new file (the code the patient takes to the cashier)
+async function reserveRef(db, table, cardNumber, firstRef) {
+  let ref = firstRef;
+  for (let i = 0; i < 5; i++) {
+    try {
+      await db
+        .put({
+          TableName: table,
+          Item: { PK: `REF#${ref}`, SK: "REF", cardNumber, registrationRef: ref },
+          ConditionExpression: "attribute_not_exists(PK)",
+        })
+        .promise();
+      if (ref !== firstRef) {
+        await db
+          .update({
+            TableName: table,
+            Key: { PK: `CARD#${cardNumber}`, SK: "PROFILE" },
+            UpdateExpression: "SET registrationRef = :r",
+            ExpressionAttributeValues: { ":r": ref },
+          })
+          .promise();
+      }
+      return ref;
+    } catch (err) {
+      if (err.code !== "ConditionalCheckFailedException") throw err;
+      ref = generateRef();
+    }
+  }
+  throw new Error("Could not generate a unique registration reference");
+}
 
 function generateCardNumber() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -248,6 +296,9 @@ async function createPatientFile(db, table, value, ninHash, ctx) {
       phones: value.phones,
       address: value.address,
       occupation: value.occupation || undefined,
+      email: value.email || undefined,
+      ownerId: ctx.ownerId || undefined,
+      ownerEmail: ctx.ownerEmail || undefined,
       idType: value.idType,
       category: value.category,
       ninEnc,
@@ -265,6 +316,11 @@ async function createPatientFile(db, table, value, ninHash, ctx) {
       },
       source: ctx.source,
       verified: ctx.verified,
+      // The card number exists but stays hidden and unusable until the file-opening fee
+      // is paid or exempted at the cashier. Check-in rejects files that are not ACTIVE.
+      fileStatus: "PENDING_PAYMENT",
+      registrationRef: generateRef(),
+      feeDue: Number(process.env.FILE_FEE_NAIRA || 0),
       reviewStatus: ctx.possibleDuplicates && ctx.possibleDuplicates.length ? "PENDING_REVIEW" : "NONE",
       createdAt: now,
       createdBy: ctx.actor ? ctx.actor.id : null,
@@ -284,6 +340,22 @@ async function createPatientFile(db, table, value, ninHash, ctx) {
     }
 
     const pointerWrites = value.phones.map((p) => putPhonePointer(db, table, p, cardNumber, value.fullName));
+    if (ctx.ownerEmail) {
+      pointerWrites.push(
+        db
+          .put({
+            TableName: table,
+            Item: {
+              PK: `EMAIL#${ctx.ownerEmail}`,
+              SK: `CARD#${cardNumber}`,
+              cardNumber,
+              ownerId: ctx.ownerId,
+              displayName: value.fullName,
+            },
+          })
+          .promise(),
+      );
+    }
     pointerWrites.push(
       db
         .put({
@@ -321,6 +393,7 @@ async function createPatientFile(db, table, value, ninHash, ctx) {
       );
     }
     await Promise.all(pointerWrites);
+    profile.registrationRef = await reserveRef(db, table, cardNumber, profile.registrationRef);
     return profile;
   }
   throw new Error("Could not generate a unique card number");

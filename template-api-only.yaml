@@ -17,6 +17,10 @@ Parameters:
   Environment:
     Type: String
     Default: dev
+  FileOpeningFee:
+    Type: Number
+    Default: 1000
+    Description: File-opening fee in naira. 1000 is a placeholder, set the hospital's real fee.
 
 Resources:
   # DynamoDB Tables
@@ -110,6 +114,36 @@ Resources:
       AccessTokenValidity: 1
       RefreshTokenValidity: 12
 
+  PatientUserPool:
+    Type: AWS::Cognito::UserPool
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserPoolName: !Sub "hospital-queue-patients-${Environment}"
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 10
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+
+  PatientUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub "hospital-queue-patient-web-${Environment}"
+      UserPoolId: !Ref PatientUserPool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      AllowedOAuthFlowsUserPoolClient: false
+
   ReceptionGroup:
     Type: AWS::Cognito::UserPoolGroup
     Properties:
@@ -169,6 +203,10 @@ Resources:
           HttpMethod: POST
           ThrottlingRateLimit: 3
           ThrottlingBurstLimit: 5
+        - ResourcePath: "/~1register~1status"
+          HttpMethod: POST
+          ThrottlingRateLimit: 5
+          ThrottlingBurstLimit: 10
       Cors:
         AllowMethods: "'GET,POST,PATCH,DELETE,OPTIONS'"
         AllowHeaders: "'Content-Type,Authorization'"
@@ -179,6 +217,10 @@ Resources:
         Authorizers:
           StaffAuthorizer:
             UserPoolArn: !GetAtt StaffUserPool.Arn
+            Identity:
+              Header: Authorization
+          PatientAuthorizer:
+            UserPoolArn: !GetAtt PatientUserPool.Arn
             Identity:
               Header: Authorization
       GatewayResponses:
@@ -210,6 +252,10 @@ Resources:
                 - dynamodb:UpdateItem
                 - dynamodb:Query
               Resource: !GetAtt EncountersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
       Events:
         CheckInAPI:
           Type: Api
@@ -268,6 +314,10 @@ Resources:
               Resource:
                 - !GetAtt EncountersTable.Arn
                 - !Sub "${EncountersTable.Arn}/index/GSI1"
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
       Events:
         CallNextAPI:
           Type: Api
@@ -290,6 +340,10 @@ Resources:
                 - dynamodb:Query
                 - dynamodb:UpdateItem
               Resource: !GetAtt EncountersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
       Events:
         UpdateStatusAPI:
           Type: Api
@@ -328,6 +382,9 @@ Resources:
       Environment:
         Variables:
           FIELD_KEY_PARAM: !Sub "/pulseflow/${Environment}/field-key"
+          FILE_FEE_NAIRA: !Ref FileOpeningFee
+          ENCOUNTERS_TABLE: !Ref EncountersTable
+          AUDIT_TABLE: !Ref AuditEventsTable
       Policies:
         - Version: "2012-10-17"
           Statement:
@@ -336,10 +393,12 @@ Resources:
                 - dynamodb:GetItem
                 - dynamodb:PutItem
                 - dynamodb:Query
+                - dynamodb:Scan
               Resource: !GetAtt EncountersTable.Arn
             - Effect: Allow
               Action:
                 - dynamodb:PutItem
+                - dynamodb:Scan
               Resource: !GetAtt AuditEventsTable.Arn
             - Effect: Allow
               Action:
@@ -360,13 +419,37 @@ Resources:
             Path: /register
             Method: POST
             Auth:
-              Authorizer: NONE
+              Authorizer: PatientAuthorizer
         StaffRegisterAPI:
           Type: Api
           Properties:
             RestApiId: !Ref HospitalQueueAPI
             Path: /patients
             Method: POST
+        FileStatusAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /register/status
+            Method: POST
+            Auth:
+              Authorizer: NONE
+        PatientProfileAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /patient/profile
+            Method: GET
+            Auth:
+              Authorizer: PatientAuthorizer
+        PatientHistoryAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /patient/history
+            Method: GET
+            Auth:
+              Authorizer: PatientAuthorizer
 
   # Records officer: background review of possible duplicate files
   DuplicateReviewFunction:
@@ -402,6 +485,81 @@ Resources:
             Path: /duplicates/{card}/resolve
             Method: POST
 
+  # Cashier desk: file-opening fee, exemptions, daily payments
+  CashierFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "hospital-queue-cashier-${Environment}"
+      CodeUri: backend/lambdas/cashier/
+      Handler: index.handler
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:Query
+                - dynamodb:UpdateItem
+              Resource: !GetAtt EncountersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
+      Events:
+        CashierGetFileAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/files/{ref}
+            Method: GET
+        CashierPaymentAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/files/{ref}/payment
+            Method: POST
+        CashierExemptionAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/files/{ref}/exemption
+            Method: POST
+        CashierPaymentsAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/payments
+            Method: GET
+        CashierVoidAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/payments/{receiptNo}/void
+            Method: POST
+
+  # Supervisor: view the audit log
+  AuditLogFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "hospital-queue-audit-log-${Environment}"
+      CodeUri: backend/lambdas/audit-log/
+      Handler: index.handler
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Scan
+              Resource: !GetAtt AuditEventsTable.Arn
+      Events:
+        AuditLogAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /audit
+            Method: GET
+
 Outputs:
   APIEndpoint:
     Description: Hospital Queue API Endpoint
@@ -421,3 +579,9 @@ Outputs:
   StaffUserPoolClientId:
     Description: Cognito app client used by the web app
     Value: !Ref StaffUserPoolClient
+  PatientUserPoolId:
+    Description: Cognito user pool for patient email accounts
+    Value: !Ref PatientUserPool
+  PatientUserPoolClientId:
+    Description: Cognito app client used by the patient web app
+    Value: !Ref PatientUserPoolClient

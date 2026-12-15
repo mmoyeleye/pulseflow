@@ -1,13 +1,13 @@
-import { getIdToken, signOut } from "./auth";
+import { getIdToken, getPatientIdToken, signOut, signOutPatient } from "./auth";
 
 const API_URL = import.meta.env.VITE_API_URL;
 
 async function request(path, options = {}) {
-  const { auth, ...rest } = options;
+  const { auth, patient, ...rest } = options;
   const headers = { "Content-Type": "application/json" };
 
   if (auth !== false) {
-    const token = await getIdToken();
+    const token = patient ? await getPatientIdToken() : await getIdToken();
     if (!token) {
       const err = new Error("Please sign in");
       err.status = 401;
@@ -27,7 +27,10 @@ async function request(path, options = {}) {
   }
 
   if (!response.ok) {
-    if (response.status === 401 && auth !== false) signOut();
+    if (response.status === 401 && auth !== false) {
+      if (patient) signOutPatient();
+      else signOut();
+    }
     const err = new Error(
       (data && data.message) || "Request failed (" + response.status + ")",
     );
@@ -79,7 +82,7 @@ export const lookupStatus = (cardNumber) =>
 export const registerSelf = (payload) =>
   request("/register", {
     method: "POST",
-    auth: false,
+    patient: true,
     body: JSON.stringify(payload),
   });
 
@@ -98,3 +101,51 @@ export const resolveDuplicate = (cardNumber, decision, ofCard) =>
     method: "POST",
     body: JSON.stringify({ decision, ofCard }),
   });
+
+// Public: check a file with the registration reference + date of birth
+export const lookupFile = (registrationRef, dob) =>
+  request("/register/status", {
+    method: "POST",
+    auth: false,
+    body: JSON.stringify({ registrationRef, dob }),
+  });
+
+export const getMyPatientProfile = () =>
+  request("/patient/profile", { patient: true });
+
+export const getMyPatientHistory = () =>
+  request("/patient/history", { patient: true });
+
+// Cashier desk
+export const cashierGetFile = (ref) => request("/cashier/files/" + encodeURIComponent(ref));
+
+export const cashierPay = (ref, amount, method, reference, confirmSelfPay = false) =>
+  request("/cashier/files/" + encodeURIComponent(ref) + "/payment", {
+    method: "POST",
+    body: JSON.stringify({ amount, method, reference, confirmSelfPay }),
+  });
+
+export const cashierExempt = (ref, reason, note) =>
+  request("/cashier/files/" + encodeURIComponent(ref) + "/exemption", {
+    method: "POST",
+    body: JSON.stringify({ reason, note }),
+  });
+
+export const cashierPayments = () => request("/cashier/payments");
+
+// Supervisor: void a mistaken payment
+export const cashierVoid = (receiptNo, reason) =>
+  request("/cashier/payments/" + encodeURIComponent(receiptNo) + "/void", {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+
+// Supervisor: audit log
+export const listAudit = (params = {}) => {
+  const q = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => v && q.set(k, v));
+  const qs = q.toString();
+  return request("/audit" + (qs ? "?" + qs : ""));
+};
+
+export const listMyActivity = () => listAudit({ mine: "true", limit: 100 });

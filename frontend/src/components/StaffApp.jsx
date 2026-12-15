@@ -5,14 +5,19 @@ import LoginScreen from "./LoginScreen";
 import ReceptionCheckIn from "./ReceptionCheckIn";
 import ReceptionNewPatient from "./ReceptionNewPatient";
 import DuplicateReview from "./DuplicateReview";
+import CashierDesk from "./CashierDesk";
+import AuditLog from "./AuditLog";
 import StaffDashboard from "./StaffDashboard";
+import MyAccount from "./MyAccount";
 
 const TABS = [
   { key: "newpatient", label: "New patient", roles: ["RECEPTION"] },
   { key: "checkin", label: "Register visit", roles: ["RECEPTION"] },
   { key: "queue", label: "Queue", roles: ["CLINICIAN"] },
   { key: "duplicates", label: "Duplicate review", roles: ["RECORDS"] },
-  { key: "payments", label: "Payments", roles: ["CASHIER"] },
+  { key: "cashier", label: "Cashier", roles: ["CASHIER"] },
+  { key: "audit", label: "Audit log", roles: [] }, // supervisors only
+  { key: "account", label: "My account", roles: null },
 ];
 
 export default function StaffApp() {
@@ -27,7 +32,7 @@ export default function StaffApp() {
 
   if (!session) return <LoginScreen />;
 
-  const tabs = TABS.filter((t) => hasRole(session.groups, t.roles));
+  const tabs = TABS.filter((t) => t.roles === null || hasRole(session.groups, t.roles));
   const active = tabs.find((t) => t.key === tab) || tabs[0];
 
   return (
@@ -49,7 +54,9 @@ export default function StaffApp() {
           {active && active.key === "checkin" && <ReceptionCheckIn />}
           {active && active.key === "queue" && <StaffDashboard />}
           {active && active.key === "duplicates" && <DuplicateReview />}
-          {active && active.key === "payments" && <p>Payments are coming in the next phase.</p>}
+          {active && active.key === "cashier" && <CashierDesk />}
+          {active && active.key === "audit" && <AuditLog />}
+          {active && active.key === "account" && <MyAccount session={session} />}
         </main>
       </div>
     </QueueProvider>
