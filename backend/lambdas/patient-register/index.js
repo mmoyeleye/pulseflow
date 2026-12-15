@@ -136,8 +136,8 @@ async function patientHistory(event) {
     const audit = await scanAll(AUDIT_TABLE, {
       FilterExpression: "cardNumber = :cardNumber",
       ExpressionAttributeValues: { ":cardNumber": profile.cardNumber },
-      ProjectionExpression: "auditId, #at, actorId, #action, cardNumber, detail",
-      ExpressionAttributeNames: { "#at": "at", "#action": "action" },
+      ProjectionExpression: "auditId, #at, actorId, action, cardNumber, detail",
+      ExpressionAttributeNames: { "#at": "at" },
     });
 
     visits.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));

@@ -8,13 +8,11 @@ function notify() {
   window.dispatchEvent(new Event("pf-auth-change"));
 }
 
-function friendly(data, clientIdEnv) {
+function friendly(data) {
   if (data.__type === "NotAuthorizedException")
     return "Incorrect email or password";
   if (data.__type === "InvalidPasswordException")
     return data.message || "Password does not meet the rules";
-  if (data.__type === "ResourceNotFoundException")
-    return `Cognito app client was not found. Check ${clientIdEnv} against the matching deployment output and restart Vite.`;
   if (
     data.__type === "TooManyRequestsException" ||
     data.__type === "LimitExceededException"
@@ -34,7 +32,7 @@ async function cognito(target, body) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(friendly(data, "VITE_COGNITO_CLIENT_ID"));
+    const err = new Error(friendly(data));
     err.code = data.__type;
     throw err;
   }
@@ -52,7 +50,7 @@ async function patientCognito(target, body) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(friendly(data, "VITE_PATIENT_COGNITO_CLIENT_ID (PatientUserPoolClientId)"));
+    const err = new Error(friendly(data));
     err.code = data.__type;
     throw err;
   }
