@@ -100,6 +100,7 @@ async function patientProfile(event) {
         category: profile.category,
         fileStatus: profile.fileStatus,
         feeStatus: profile.fee ? profile.fee.status : "UNPAID",
+        feeDue: profile.feeDue || 0,
         createdAt: profile.createdAt,
       },
     });

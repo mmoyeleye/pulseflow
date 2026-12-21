@@ -1,4 +1,4 @@
-const { authorize } = require("./auth");
+const { authorize, getActor } = require("./auth");
 const { randomUUID } = require("crypto");
 const {
   normalizePhone,
@@ -33,6 +33,55 @@ const respond = (statusCode, body) => ({
   body: JSON.stringify(body),
 });
 
+async function getPatientProfile(event) {
+  const actor = getActor(event);
+  if (!actor) return { error: respond(401, { error: "UNAUTHENTICATED", message: "Sign in required" }) };
+  const email = String(actor.email || "").trim().toLowerCase();
+  if (!email) {
+    return {
+      error: respond(401, {
+        error: "EMAIL_REQUIRED",
+        message: "Your account email is required",
+      }),
+    };
+  }
+
+  const pointerRes = await dynamodb
+    .query({
+      TableName: ENCOUNTERS_TABLE,
+      KeyConditionExpression: "PK = :pk",
+      ExpressionAttributeValues: { ":pk": `EMAIL#${email}` },
+      Limit: 1,
+    })
+    .promise();
+  const pointer = pointerRes.Items && pointerRes.Items[0];
+  if (!pointer) {
+    return {
+      error: respond(404, {
+        error: "PROFILE_NOT_FOUND",
+        message: "No patient profile is linked to this account",
+      }),
+    };
+  }
+
+  const profileRes = await dynamodb
+    .get({
+      TableName: ENCOUNTERS_TABLE,
+      Key: { PK: `CARD#${pointer.cardNumber}`, SK: "PROFILE" },
+    })
+    .promise();
+  const profile = profileRes.Item;
+  if (!profile || profile.ownerId !== actor.id) {
+    return {
+      error: respond(404, {
+        error: "PROFILE_NOT_FOUND",
+        message: "No patient profile is linked to this account",
+      }),
+    };
+  }
+  return { actor, profile };
+}
+
 function normalizeReason(raw) {
   if (typeof raw !== "string") return null;
   const reason = raw.trim().replace(/\s+/g, " ");
@@ -42,9 +91,18 @@ function normalizeReason(raw) {
 
 exports.handler = async (event) => {
   try {
-    const auth = authorize(event, ["RECEPTION"], respond);
-    if (auth.error) return auth.error;
-    const actor = auth.actor;
+    const isPatient = event.resource === "/patient/visit";
+    let actor;
+    let patientAccount;
+    if (isPatient) {
+      patientAccount = await getPatientProfile(event);
+      if (patientAccount.error) return patientAccount.error;
+      actor = patientAccount.actor;
+    } else {
+      const auth = authorize(event, ["RECEPTION"], respond);
+      if (auth.error) return auth.error;
+      actor = auth.actor;
+    }
 
     let body;
     try {
@@ -84,15 +142,20 @@ exports.handler = async (event) => {
       }
     }
 
-    // ---- The patient file must already exist (register new patients first) ----
-    if (!body.cardNumber) {
-      return respond(400, {
-        error: "CARD_REQUIRED",
-        message: "Enter the patient's card number. New patients must be registered first.",
-      });
+    let profile;
+    if (isPatient) {
+      profile = patientAccount.profile;
+    } else {
+      // ---- The patient file must already exist (register new patients first) ----
+      if (!body.cardNumber) {
+        return respond(400, {
+          error: "CARD_REQUIRED",
+          message: "Enter the patient's card number. New patients must be registered first.",
+        });
+      }
+      const card = normalizeCard(body.cardNumber);
+      profile = card ? await getProfile(dynamodb, ENCOUNTERS_TABLE, card) : null;
     }
-    const card = normalizeCard(body.cardNumber);
-    let profile = card ? await getProfile(dynamodb, ENCOUNTERS_TABLE, card) : null;
     if (profile && profile.mergedInto) {
       // This file was merged into another one: the visit goes on the main file
       const main = await getProfile(dynamodb, ENCOUNTERS_TABLE, profile.mergedInto);
@@ -142,7 +205,7 @@ exports.handler = async (event) => {
     }
 
     // Confirming an online pre-registration: reception has now seen the patient
-    if (!profile.verified) {
+    if (!profile.verified && !isPatient) {
       await dynamodb
         .update({
           TableName: ENCOUNTERS_TABLE,
