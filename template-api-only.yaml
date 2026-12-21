@@ -19,7 +19,7 @@ Parameters:
     Default: dev
   FileOpeningFee:
     Type: Number
-    Default: 1000
+    Default: 4500
     Description: File-opening fee in naira. 1000 is a placeholder, set the hospital's real fee.
 
 Resources:
@@ -263,6 +263,14 @@ Resources:
             RestApiId: !Ref HospitalQueueAPI
             Path: /checkin
             Method: POST
+        PatientVisitAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /patient/visit
+            Method: POST
+            Auth:
+              Authorizer: PatientAuthorizer
 
   GetQueueFunction:
     Type: AWS::Serverless::Function
