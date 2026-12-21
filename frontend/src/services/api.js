@@ -86,6 +86,12 @@ export const registerSelf = (payload) =>
     body: JSON.stringify(payload),
   });
 
+export const getMyPatientProfile = () =>
+  request("/patient/profile", { patient: true });
+
+export const getMyPatientHistory = () =>
+  request("/patient/history", { patient: true });
+
 // Reception: register a new patient at the desk
 export const registerPatientStaff = (payload) =>
   request("/patients", {
@@ -110,11 +116,12 @@ export const lookupFile = (registrationRef, dob) =>
     body: JSON.stringify({ registrationRef, dob }),
   });
 
-export const getMyPatientProfile = () =>
-  request("/patient/profile", { patient: true });
-
-export const getMyPatientHistory = () =>
-  request("/patient/history", { patient: true });
+export const schedulePatientVisit = (payload) =>
+  request("/patient/visit", {
+    method: "POST",
+    patient: true,
+    body: JSON.stringify(payload),
+  });
 
 // Cashier desk
 export const cashierGetFile = (ref) => request("/cashier/files/" + encodeURIComponent(ref));

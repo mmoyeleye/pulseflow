@@ -3,7 +3,7 @@ import { registerSelf } from "../services/api";
 import { getPatientSession } from "../services/auth";
 import PatientRegistrationForm from "./PatientRegistrationForm";
 
-export default function SelfRegister() {
+export default function SelfRegister({ onNavigate }) {
   const [result, setResult] = useState(null);
   const session = getPatientSession();
   if (!session) {
@@ -11,6 +11,9 @@ export default function SelfRegister() {
       <main className="page-content" style={{ maxWidth: 520, margin: "0 auto" }}>
         <h2>Patient sign-in required</h2>
         <p>Create or sign in to your patient account before opening a file.</p>
+        <button type="button" onClick={() => onNavigate("account")}>
+          Patient sign in / register
+        </button>
       </main>
     );
   }
