@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { lookupFile } from "../services/api";
+import { lookupFile, setPin } from "../services/api";
 
 export default function FileStatus() {
   const [ref, setRef] = useState("");
@@ -7,6 +7,22 @@ export default function FileStatus() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pin, setPinValue] = useState("");
+  const [pinMessage, setPinMessage] = useState("");
+  const [pinError, setPinError] = useState("");
+
+  async function savePin(e) {
+    e.preventDefault();
+    setPinError("");
+    setPinMessage("");
+    try {
+      await setPin(ref.trim().toUpperCase(), dob, pin);
+      setPinMessage("PIN saved. You can now book visits from your phone.");
+      setPinValue("");
+    } catch (err) {
+      setPinError(err.message);
+    }
+  }
 
   async function submit(e) {
     e.preventDefault();
@@ -43,6 +59,16 @@ export default function FileStatus() {
           <p>Your file is open. Your permanent card number:</p>
           <p style={{ fontSize: 28, fontWeight: "bold", letterSpacing: 2 }}>{result.cardNumber}</p>
           <p>Use it each time you visit, and in "Check my place" to follow the queue.</p>
+
+          <h3>PIN for booking visits online</h3>
+          <p>After reception has confirmed your identity in person, set a 4 to 6 digit PIN here. You will use your card number and PIN to book visits.</p>
+          <form onSubmit={savePin} style={{ display: "grid", gap: 8 }}>
+            <input type="password" inputMode="numeric" placeholder="Choose a PIN" value={pin} required
+              minLength={4} maxLength={6} onChange={(e) => setPinValue(e.target.value)} />
+            <button type="submit">Save PIN</button>
+          </form>
+          {pinMessage && <p>{pinMessage}</p>}
+          {pinError && <p role="alert" style={{ color: "#b91c1c" }}>{pinError}</p>}
         </section>
       )}
     </main>

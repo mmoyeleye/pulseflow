@@ -3,6 +3,7 @@ import StaffApp from "./components/StaffApp";
 import PatientLookup from "./components/PatientLookup";
 import SelfRegister from "./components/SelfRegister";
 import FileStatus from "./components/FileStatus";
+import BookVisit from "./components/BookVisit";
 import PatientAccount from "./components/PatientAccount";
 import PatientLanding from "./components/PatientLanding";
 import { getPatientSession } from "./services/auth";
@@ -26,6 +27,7 @@ export default function App() {
     { key: "status", label: "Check my place" },
     { key: "register", label: "Open my file" },
     { key: "file", label: "My file" },
+    { key: "book", label: "Book with card & PIN" },
     { key: "account", label: patientSession ? "My dashboard" : "Patient sign in" },
   ];
 
@@ -43,6 +45,7 @@ export default function App() {
       {tab === "status" && <PatientLookup />}
       {tab === "register" && <SelfRegister onNavigate={setTab} />}
       {tab === "file" && <FileStatus />}
+      {tab === "book" && <BookVisit />}
       {tab === "account" && <PatientAccount session={patientSession} />}
     </div>
   );

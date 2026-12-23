@@ -44,7 +44,18 @@ export default function PatientLookup() {
             <p>You are not in today's queue. Please see reception.</p>
           ) : (
             <>
-              <p>Queue number: <strong>{result.queueNumber}</strong></p>
+              <p>Queue number: <strong>{result.queueNumber}</strong>
+                {result.visitRef && <> · Visit reference: <strong>{result.visitRef}</strong></>}</p>
+              {result.purpose && <p>Visit: {result.purpose}</p>}
+              {result.paymentStatus === "PENDING_PAYMENT" && (
+                <p><strong>Payment needed:</strong> pay ₦{result.feeDue} at the cashier before you can be called.</p>
+              )}
+              {result.paymentStatus === "PENDING_COVERAGE" && (
+                <p><strong>Insurance check needed:</strong> go to the verification desk with your insurance card.</p>
+              )}
+              {(result.paymentStatus === "PAID" || result.paymentStatus === "COVERED" || result.paymentStatus === "WAIVED") && (
+                <p>Payment done. You can be called when your turn comes.</p>
+              )}
               <p>Status: {result.status}</p>
               {result.position != null && <p>People ahead of you: {result.position - 1}</p>}
               {result.estimatedWaitMinutes != null && (

@@ -156,3 +156,47 @@ export const listAudit = (params = {}) => {
 };
 
 export const listMyActivity = () => listAudit({ mine: "true", limit: 100 });
+
+// Public: purposes of visit and their fees
+export const getVisitTypes = () => request("/visit-types", { auth: false });
+
+// Public: set a PIN (registration reference + date of birth prove it is you)
+export const setPin = (registrationRef, dob, pin) =>
+  request("/pin/set", {
+    method: "POST",
+    auth: false,
+    body: JSON.stringify({ registrationRef, dob, pin }),
+  });
+
+// Public: book a visit from the phone
+export const bookVisit = (cardNumber, pin, purpose, note) =>
+  request("/visits", {
+    method: "POST",
+    auth: false,
+    body: JSON.stringify({ cardNumber, pin, purpose, note }),
+  });
+
+// Reception: clear a patient's PIN
+export const resetPin = (cardNumber) =>
+  request("/patients/" + encodeURIComponent(cardNumber) + "/reset-pin", { method: "POST" });
+
+// Cashier / verification: visit payments
+export const visitGet = (ref) => request("/cashier/visits/" + encodeURIComponent(ref));
+
+export const visitPay = (ref, amount, method, reference, confirmSelfPay = false) =>
+  request("/cashier/visits/" + encodeURIComponent(ref) + "/payment", {
+    method: "POST",
+    body: JSON.stringify({ amount, method, reference, confirmSelfPay }),
+  });
+
+export const visitCoverage = (ref, note) =>
+  request("/cashier/visits/" + encodeURIComponent(ref) + "/coverage", {
+    method: "POST",
+    body: JSON.stringify({ note }),
+  });
+
+export const visitWaiver = (ref, note) =>
+  request("/cashier/visits/" + encodeURIComponent(ref) + "/waiver", {
+    method: "POST",
+    body: JSON.stringify({ note }),
+  });

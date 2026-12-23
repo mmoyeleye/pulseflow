@@ -8,6 +8,7 @@ import {
 import {
   getMyPatientProfile,
   getMyPatientHistory,
+  getVisitTypes,
   lookupStatus,
   registerSelf,
   schedulePatientVisit,
@@ -28,7 +29,8 @@ export default function PatientAccount({ session }) {
   const [profileMissing, setProfileMissing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [view, setView] = useState("overview");
-  const [patientType, setPatientType] = useState("CASH");
+  const [types, setTypes] = useState([]);
+  const [purpose, setPurpose] = useState("");
   const [visitReason, setVisitReason] = useState("");
   const [visitResult, setVisitResult] = useState(null);
   const [visitError, setVisitError] = useState("");
@@ -36,6 +38,10 @@ export default function PatientAccount({ session }) {
   const [queueStatus, setQueueStatus] = useState(null);
   const [queueError, setQueueError] = useState("");
   const [queueBusy, setQueueBusy] = useState(false);
+
+  useEffect(() => {
+    getVisitTypes().then((d) => setTypes(d.purposes)).catch(() => {});
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -105,14 +111,26 @@ export default function PatientAccount({ session }) {
     try {
       setVisitResult(
         await schedulePatientVisit({
-          patientType,
-          visitReason: visitReason.trim(),
+          purpose,
+          note: visitReason.trim(),
         }),
       );
     } catch (err) {
       setVisitError(err.message);
     } finally {
       setVisitBusy(false);
+    }
+  }
+
+  async function openPayment() {
+    setView("payment");
+    setQueueError("");
+    if (profile?.fileStatus === "ACTIVE" && profile.cardNumber) {
+      try {
+        setQueueStatus(await lookupStatus(profile.cardNumber));
+      } catch (err) {
+        setQueueError(err.message);
+      }
     }
   }
 
@@ -202,7 +220,7 @@ export default function PatientAccount({ session }) {
                 <button type="button" onClick={() => setView("history")}>View my history</button>
                 <button type="button" onClick={loadQueue}>View my queue position</button>
                 <button type="button" onClick={() => setView("file")}>View my file</button>
-                <button type="button" onClick={() => setView("payment")}>Make a payment</button>
+                <button type="button" onClick={openPayment}>Payments</button>
               </div>
             </section>
           </>
@@ -238,7 +256,29 @@ export default function PatientAccount({ session }) {
             ) : (
               <>
                 <p>Your file is active and there is no file-opening payment due.</p>
-                <p>Payment status: <strong>{profile.feeStatus}</strong></p>
+                <p>File fee status: <strong>{profile.feeStatus}</strong></p>
+                {queueError && <p role="alert" style={{ color: "#b91c1c" }}>{queueError}</p>}
+                {queueStatus && queueStatus.visitRef && (
+                  <div style={{ marginTop: 12 }}>
+                    <h3>Today's visit ({queueStatus.purpose || "visit"})</h3>
+                    <p>Visit reference: <strong>{queueStatus.visitRef}</strong></p>
+                    {queueStatus.paymentStatus === "PENDING_PAYMENT" && (
+                      <p>
+                        Fee: <strong>₦{queueStatus.feeDue}</strong>. Pay at the hospital cashier and show
+                        this reference. You can only be called after payment is recorded.
+                      </p>
+                    )}
+                    {queueStatus.paymentStatus === "PENDING_COVERAGE" && (
+                      <p>The verification desk will confirm your insurance cover when you arrive.</p>
+                    )}
+                    {["PAID", "COVERED", "WAIVED", "NOT_REQUIRED"].includes(queueStatus.paymentStatus) && (
+                      <p>Payment status: <strong>{queueStatus.paymentStatus}</strong>. You are cleared to be called.</p>
+                    )}
+                  </div>
+                )}
+                {queueStatus && queueStatus.status === "NOT_CHECKED_IN" && (
+                  <p>You have no visit today, so there is nothing to pay.</p>
+                )}
               </>
             )}
           </section>
@@ -251,25 +291,37 @@ export default function PatientAccount({ session }) {
             {visitResult ? (
               <div role="status" style={{ marginTop: 16 }}>
                 <p><strong>Visit registered.</strong></p>
-                <p>Queue number: <strong>{visitResult.queueNumber}</strong></p>
-                <p>Current stage: {visitResult.currentStage}</p>
+                <p>Visit reference: <strong style={{ fontSize: 22, letterSpacing: 1 }}>{visitResult.visitRef}</strong></p>
+                <p>Queue number: <strong>{visitResult.queueNumber}</strong> · {visitResult.purposeLabel}</p>
+                {visitResult.paymentStatus === "PENDING_PAYMENT" && <p>Fee: <strong>₦{visitResult.feeDue}</strong></p>}
+                {visitResult.estimatedWaitMinutes && (
+                  <p>
+                    People ahead of you: {visitResult.peopleAhead}. Estimated wait: about{" "}
+                    {visitResult.estimatedWaitMinutes.low} to {visitResult.estimatedWaitMinutes.high} minutes
+                    once you are cleared.
+                  </p>
+                )}
+                <p>{visitResult.instructions}</p>
                 <button type="button" onClick={loadQueue}>View my queue position</button>
               </div>
             ) : (
               <form onSubmit={scheduleVisit} style={{ display: "grid", gap: 12, marginTop: 16 }}>
                 <label>
-                  Coverage type
-                  <select value={patientType} onChange={(e) => setPatientType(e.target.value)}>
-                    <option value="CASH">Self-pay</option>
-                    <option value="NHIA">NHIA</option>
-                    <option value="HMO">HMO</option>
+                  Purpose of visit
+                  <select value={purpose} required onChange={(e) => setPurpose(e.target.value)}>
+                    <option value="">Select…</option>
+                    {types.map((t) => <option key={t.key} value={t.key}>{t.label} (₦{t.fee})</option>)}
                   </select>
                 </label>
                 <label>
-                  Reason for visit
-                  <input value={visitReason} minLength={3} maxLength={200} required
+                  Anything else? (optional)
+                  <input value={visitReason} maxLength={200}
                     onChange={(e) => setVisitReason(e.target.value)} />
                 </label>
+                <p style={{ fontSize: 13, margin: 0 }}>
+                  Your coverage ({profile.category}) comes from your file. Insured patients are cleared by the
+                  verification desk when they arrive. For an emergency, come straight to the hospital.
+                </p>
                 {visitError && <p role="alert" style={{ color: "#b91c1c" }}>{visitError}</p>}
                 <button type="submit" disabled={visitBusy}>{visitBusy ? "Scheduling…" : "Schedule visit"}</button>
               </form>
@@ -285,7 +337,10 @@ export default function PatientAccount({ session }) {
             {history?.visits?.map((visit) => (
               <article key={`${visit.patientId}-${visit.createdAt}`} style={{ borderBottom: "1px solid #ddd", padding: "10px 0" }}>
                 <strong>{visit.createdAt ? new Date(visit.createdAt).toLocaleString() : "Visit"}</strong>
-                <div>Queue #{visit.queueNumber || "—"} · {visit.status || "—"} · {visit.currentStage || "—"}</div>
+                <div>
+                  {visit.purposeLabel ? visit.purposeLabel + " · " : ""}Queue #{visit.queueNumber || "—"} · {visit.status || "—"}
+                  {visit.paymentStatus ? " · " + visit.paymentStatus : ""}
+                </div>
               </article>
             ))}
             {history?.audit?.map((item) => (
@@ -307,8 +362,15 @@ export default function PatientAccount({ session }) {
             )}
             {queueStatus && queueStatus.status !== "NOT_CHECKED_IN" && (
               <>
-                <p>Queue number: <strong>{queueStatus.queueNumber}</strong></p>
+                <p>Queue number: <strong>{queueStatus.queueNumber}</strong>
+                  {queueStatus.visitRef && <> · Visit reference {queueStatus.visitRef}</>}</p>
                 <p>Status: {queueStatus.status}</p>
+                {queueStatus.paymentStatus === "PENDING_PAYMENT" && (
+                  <p>Your place counts once the cashier records your payment of ₦{queueStatus.feeDue}.</p>
+                )}
+                {queueStatus.paymentStatus === "PENDING_COVERAGE" && (
+                  <p>Your place counts once the verification desk confirms your insurance.</p>
+                )}
                 {queueStatus.position != null && <p>People ahead of you: {queueStatus.position - 1}</p>}
                 {queueStatus.estimatedWaitMinutes != null && (
                   <p>Estimated wait: about {queueStatus.estimatedWaitMinutes} min</p>
