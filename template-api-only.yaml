@@ -20,7 +20,7 @@ Parameters:
   FileOpeningFee:
     Type: Number
     Default: 4500
-    Description: File-opening fee in naira. 1000 is a placeholder, set the hospital's real fee.
+    Description: File-opening fee in naira. 4500 is a placeholder, set the hospital's real fee.
 
 Resources:
   # DynamoDB Tables
@@ -207,6 +207,18 @@ Resources:
           HttpMethod: POST
           ThrottlingRateLimit: 5
           ThrottlingBurstLimit: 10
+        - ResourcePath: "/~1visits"
+          HttpMethod: POST
+          ThrottlingRateLimit: 3
+          ThrottlingBurstLimit: 6
+        - ResourcePath: "/~1pin~1set"
+          HttpMethod: POST
+          ThrottlingRateLimit: 2
+          ThrottlingBurstLimit: 4
+        - ResourcePath: "/~1patient~1visit"
+          HttpMethod: POST
+          ThrottlingRateLimit: 3
+          ThrottlingBurstLimit: 6
       Cors:
         AllowMethods: "'GET,POST,PATCH,DELETE,OPTIONS'"
         AllowHeaders: "'Content-Type,Authorization'"
@@ -251,7 +263,9 @@ Resources:
                 - dynamodb:PutItem
                 - dynamodb:UpdateItem
                 - dynamodb:Query
-              Resource: !GetAtt EncountersTable.Arn
+              Resource:
+                - !GetAtt EncountersTable.Arn
+                - !Sub "${EncountersTable.Arn}/index/GSI1"
             - Effect: Allow
               Action:
                 - dynamodb:PutItem
@@ -544,6 +558,86 @@ Resources:
           Properties:
             RestApiId: !Ref HospitalQueueAPI
             Path: /cashier/payments/{receiptNo}/void
+            Method: POST
+        VisitGetAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/visits/{ref}
+            Method: GET
+        VisitPaymentAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/visits/{ref}/payment
+            Method: POST
+        VisitCoverageAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/visits/{ref}/coverage
+            Method: POST
+        VisitWaiverAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /cashier/visits/{ref}/waiver
+            Method: POST
+
+  # Phone booking with card number + PIN (for patients without an email account),
+  # PIN setup, and reception PIN reset
+  PatientBookingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "hospital-queue-patient-booking-${Environment}"
+      CodeUri: backend/lambdas/patient-booking/
+      Handler: index.handler
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:Query
+                - dynamodb:UpdateItem
+              Resource:
+                - !GetAtt EncountersTable.Arn
+                - !Sub "${EncountersTable.Arn}/index/GSI1"
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
+      Events:
+        VisitTypesAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /visit-types
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        SetPinAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /pin/set
+            Method: POST
+            Auth:
+              Authorizer: NONE
+        BookVisitAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /visits
+            Method: POST
+            Auth:
+              Authorizer: NONE
+        ResetPinAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /patients/{id}/reset-pin
             Method: POST
 
   # Supervisor: view the audit log
