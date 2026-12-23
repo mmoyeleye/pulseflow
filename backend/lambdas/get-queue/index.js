@@ -20,6 +20,10 @@ const respond = (statusCode, body) => ({
 
 const today = () => new Date().toISOString().split("T")[0];
 
+// Same rule as call-next: only these may be called
+const READY = ["PAID", "COVERED", "WAIVED", "NOT_REQUIRED"];
+const isReady = (item) => !item.paymentStatus || READY.includes(item.paymentStatus);
+
 // Every waiting patient for a date, in priority order (emergency first, then FIFO).
 // Reads all pages and keeps only CHECKED_IN patients: CALLED and COMPLETED ones stay in the
 // index but are no longer waiting.
@@ -55,19 +59,33 @@ exports.handler = async (event) => {
     const date = today();
     const waiting = await fetchWaiting(date);
 
-    const queue = waiting.map((item, idx) => ({
-      patientId: item.patientId,
-      queueNumber: item.queueNumber,
-      name: item.displayName,
-      phone: item.phone,
-      cardNumber: item.cardNumber || null,
-      patientType: item.patientType,
-      urgency: item.urgency,
-      currentStage: item.currentStage,
-      status: item.status,
-      position: idx + 1,
-      estimatedWaitMinutes: idx * MINUTES_PER_PATIENT,
-    }));
+    // Position and wait count only patients who can actually be called
+    let readyIndex = 0;
+    const queue = waiting.map((item, idx) => {
+      const ready = isReady(item);
+      const entry = {
+        patientId: item.patientId,
+        queueNumber: item.queueNumber,
+        name: item.displayName,
+        phone: item.phone,
+        cardNumber: item.cardNumber || null,
+        patientType: item.patientType,
+        urgency: item.urgency,
+        currentStage: item.currentStage,
+        status: item.status,
+        purposeLabel: item.purposeLabel || null,
+        visitRef: item.visitRef || null,
+        paymentStatus: item.paymentStatus || null,
+        feeDue: item.feeDue || 0,
+        ready,
+        recordFlag: item.recordFlag || null,
+        idConfirmed: item.idConfirmed === undefined ? null : item.idConfirmed,
+        position: idx + 1,
+        estimatedWaitMinutes: ready ? readyIndex * MINUTES_PER_PATIENT : null,
+      };
+      if (ready) readyIndex += 1;
+      return entry;
+    });
 
     return {
       statusCode: 200,
@@ -77,6 +95,8 @@ exports.handler = async (event) => {
         department: "GOPD",
         date,
         queueLength: queue.length,
+        readyCount: readyIndex,
+        awaitingPaymentCount: queue.length - readyIndex,
         queue,
         message: `Queue contains ${queue.length} waiting patients`,
       }),

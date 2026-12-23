@@ -21,6 +21,11 @@ const respond = (statusCode, body) => ({
 
 const today = () => new Date().toISOString().split("T")[0];
 
+// Payment gate: only a visit that is paid, covered, waived or an emergency may be called.
+// Visits created before payment tracking existed have no paymentStatus and count as ready.
+const READY = ["PAID", "COVERED", "WAIVED", "NOT_REQUIRED"];
+const isReady = (item) => !item.paymentStatus || READY.includes(item.paymentStatus);
+
 async function fetchWaiting(date) {
   const items = [];
   let lastKey;
@@ -57,9 +62,19 @@ exports.handler = async (event) => {
       });
     }
 
-    // Call the first waiting patient. The condition means that if another staff member
+    const ready = waiting.filter(isReady);
+    if (ready.length === 0) {
+      return respond(409, {
+        error: "NONE_READY",
+        message: `${waiting.length} waiting, but none has paid or been cleared yet. They must see the cashier or the verification desk first.`,
+        awaitingPayment: waiting.length,
+      });
+    }
+
+    // Call the first ready patient. The condition means that if another staff member
     // has just called this patient, the update fails and we move to the next one.
-    for (const candidate of waiting) {
+    // Payment is checked again in the condition so a voided payment cannot slip through.
+    for (const candidate of ready) {
       try {
         const at = new Date().toISOString();
         const result = await dynamodb
@@ -68,7 +83,8 @@ exports.handler = async (event) => {
             Key: { PK: candidate.PK, SK: candidate.SK },
             UpdateExpression:
               "SET #status = :called, lastUpdatedAt = :now, lastUpdatedBy = :by ADD version :one",
-            ConditionExpression: "#status = :waiting",
+            ConditionExpression:
+              "#status = :waiting AND (attribute_not_exists(paymentStatus) OR paymentStatus IN (:p1, :p2, :p3, :p4))",
             ExpressionAttributeNames: { "#status": "status" },
             ExpressionAttributeValues: {
               ":called": "CALLED",
@@ -76,6 +92,10 @@ exports.handler = async (event) => {
               ":now": at,
               ":by": actor.id,
               ":one": 1,
+              ":p1": READY[0],
+              ":p2": READY[1],
+              ":p3": READY[2],
+              ":p4": READY[3],
             },
             ReturnValues: "ALL_NEW",
           })
@@ -92,7 +112,7 @@ exports.handler = async (event) => {
               actorEmail: actor.email,
               action: "PATIENT_CALLED",
               cardNumber: p.cardNumber || null,
-              detail: { patientId: p.patientId, queueNumber: p.queueNumber },
+              detail: { patientId: p.patientId, queueNumber: p.queueNumber, visitRef: p.visitRef || null },
             },
           })
           .promise();
@@ -105,19 +125,22 @@ exports.handler = async (event) => {
           patientType: p.patientType,
           urgency: p.urgency,
           queueNumber: p.queueNumber,
+          purposeLabel: p.purposeLabel || null,
+          visitRef: p.visitRef || null,
+          recordFlag: p.recordFlag || null,
           status: "CALLED",
           version: p.version,
           message: `Called ${p.displayName}`,
         });
       } catch (err) {
         if (err.code !== "ConditionalCheckFailedException") throw err;
-        // Already called by someone else; try the next patient
+        // Called by someone else, or no longer cleared; try the next patient
       }
     }
 
     return respond(409, {
       error: "QUEUE_EMPTY",
-      message: "No patients are waiting",
+      message: "No patients are ready to be called",
     });
   } catch (error) {
     console.error("Error in CallNext:", error);
