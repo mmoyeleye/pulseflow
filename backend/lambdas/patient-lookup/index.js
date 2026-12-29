@@ -4,6 +4,8 @@ const dynamodb = new AWS.DynamoDB.DocumentClient();
 const ENCOUNTERS_TABLE = process.env.ENCOUNTERS_TABLE;
 const DEPT = "GOPD";
 const MINUTES_PER_PATIENT = 10;
+const READY = ["PAID", "COVERED", "WAIVED", "NOT_REQUIRED"];
+const isReady = (item) => !item.paymentStatus || READY.includes(item.paymentStatus);
 const CARD_RE = /^GOPD-[A-Z0-9]{6}$/;
 
 const respond = (statusCode, body) => ({
@@ -105,12 +107,16 @@ exports.handler = async (event) => {
     let position = null;
     let estimatedWaitMinutes = null;
     if (visit.status === "CHECKED_IN") {
-      const waiting = await fetchWaiting(today);
-      waiting.sort((a, b) => (a.GSI1SK < b.GSI1SK ? -1 : a.GSI1SK > b.GSI1SK ? 1 : 0));
-      const index = waiting.findIndex((w) => w.patientId === visit.patientId);
-      if (index >= 0) {
-        position = index + 1;
-        estimatedWaitMinutes = index * MINUTES_PER_PATIENT;
+      // Only patients who can be called count. Someone who has not paid yet has no place
+      // in the line until payment is recorded.
+      if (isReady(visit)) {
+        const waiting = (await fetchWaiting(today)).filter(isReady);
+        waiting.sort((a, b) => (a.GSI1SK < b.GSI1SK ? -1 : a.GSI1SK > b.GSI1SK ? 1 : 0));
+        const index = waiting.findIndex((w) => w.patientId === visit.patientId);
+        if (index >= 0) {
+          position = index + 1;
+          estimatedWaitMinutes = index * MINUTES_PER_PATIENT;
+        }
       }
     }
 
@@ -119,6 +125,10 @@ exports.handler = async (event) => {
       status: visit.status,
       currentStage: visit.currentStage,
       queueNumber: visit.queueNumber,
+      visitRef: visit.visitRef || null,
+      purpose: visit.purposeLabel || null,
+      paymentStatus: visit.paymentStatus || null,
+      feeDue: visit.feeDue || 0,
       position,
       estimatedWaitMinutes,
     });

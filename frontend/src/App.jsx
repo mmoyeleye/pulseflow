@@ -3,12 +3,14 @@ import StaffApp from "./components/StaffApp";
 import PatientLookup from "./components/PatientLookup";
 import SelfRegister from "./components/SelfRegister";
 import FileStatus from "./components/FileStatus";
+import BookVisit from "./components/BookVisit";
 import PatientAccount from "./components/PatientAccount";
+import PatientLanding from "./components/PatientLanding";
 import { getPatientSession } from "./services/auth";
 import "./App.css";
 
 export default function App() {
-  const [tab, setTab] = useState("status");
+  const [tab, setTab] = useState("home");
   const [patientSession, setPatientSession] = useState(getPatientSession);
 
   useEffect(() => {
@@ -21,10 +23,12 @@ export default function App() {
   if (isStaff) return <StaffApp />;
 
   const tabs = [
+    { key: "home", label: "Home" },
     { key: "status", label: "Check my place" },
     { key: "register", label: "Open my file" },
     { key: "file", label: "My file" },
-    { key: "account", label: "My account" },
+    { key: "book", label: "Book with card & PIN" },
+    { key: "account", label: patientSession ? "My dashboard" : "Patient sign in" },
   ];
 
   return (
@@ -37,9 +41,11 @@ export default function App() {
           </button>
         ))}
       </header>
+      {tab === "home" && <PatientLanding onNavigate={setTab} />}
       {tab === "status" && <PatientLookup />}
-      {tab === "register" && <SelfRegister />}
+      {tab === "register" && <SelfRegister onNavigate={setTab} />}
       {tab === "file" && <FileStatus />}
+      {tab === "book" && <BookVisit />}
       {tab === "account" && <PatientAccount session={patientSession} />}
     </div>
   );

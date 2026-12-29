@@ -100,6 +100,7 @@ async function patientProfile(event) {
         category: profile.category,
         fileStatus: profile.fileStatus,
         feeStatus: profile.fee ? profile.fee.status : "UNPAID",
+        feeDue: profile.feeDue || 0,
         createdAt: profile.createdAt,
       },
     });
@@ -129,7 +130,7 @@ async function patientHistory(event) {
     const visits = await scanAll(ENCOUNTERS_TABLE, {
       FilterExpression: "patientId = :patientId",
       ExpressionAttributeValues: { ":patientId": profile.patientId },
-      ProjectionExpression: "patientId, cardNumber, displayName, patientType, urgency, queueNumber, currentStage, #st, createdAt, updatedAt",
+      ProjectionExpression: "patientId, cardNumber, displayName, patientType, urgency, queueNumber, currentStage, #st, createdAt, lastUpdatedAt, visitRef, purposeLabel, paymentStatus, feeDue",
       ExpressionAttributeNames: { "#st": "status" },
     });
 
