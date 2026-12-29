@@ -1,139 +1,312 @@
-# GOPD Patient Flow
+# PulseFlow GOPD
 
-A lightweight, offline-capable queue system for Nigerian public-hospital General Outpatient Departments (GOPD) — built to replace paper queue slips and shouted names with a shared, priority-ordered view that patients, reception and clinical staff all see in real time.
+PulseFlow is a serverless patient-flow system for a General Outpatient Department (GOPD). It covers patient file creation, visit registration, payment and coverage gates, queue management, patient self-service, and audited staff activity.
 
-> **Status:** working MVP with Cognito-authenticated staff access, tested at 200 check-ins/day. See [Security & Known Limitations](#security--known-limitations) before using this with real patient data.
+The repository contains a React PWA, AWS Lambda handlers, and an AWS SAM infrastructure template.
 
----
+> **Prototype status:** the system has staff and patient Cognito authentication, but it is not a substitute for a certified hospital information system. Review the [security and operational limitations](#security-and-operational-limitations) before using real patient data.
 
-## The problem
+## Features
 
-Public-hospital GOPDs in Nigeria commonly run on paper folders and tally numbers, with no shared view of who is waiting, no reliable way for an emergency case to be seen out of turn, and no recovery path when the network or power drops mid-shift. Patients routinely wait 2–3 hours with no visibility into their position. This project replaces the paper queue with a digital one — without pretending to be a full hospital information system.
+### Patient-facing
 
-## What it does
+- Open a patient file with demographic details and consent
+- Create a patient account or use the card-number/PIN flow
+- Schedule visits and view visit history
+- Look up today's queue position using a card number
+- Set or reset a PIN and view payment/status information
+- Install the frontend as a PWA
 
-- **Patients** check in once with a name and phone number, get a permanent card number, and can look up their live queue position and estimated wait from any browser.
-- **Reception** registers a patient in under a minute, with validation against duplicate same-day check-ins and malformed phone numbers.
-- **Clinical staff** see one shared, priority-ordered queue — emergency patients are always shown ahead of routine ones — and call the next patient or mark a consultation complete with a single tap. A version-checked conditional update means two staff members can never call or complete the same patient twice.
-- **Staff accounts** sign in with their email and can view their account profile and recorded activity; supervisors can view the full audit log. Staff accounts are provisioned by an administrator.
-- **The whole app works offline.** It installs as a Progressive Web App; a dropped connection queues a Call Next or Mark Completed action locally and syncs it automatically the moment the connection returns, with no action lost and no re-entry needed.
+### Reception and records
 
-## Architecture
+- Register a new patient file and issue a registration reference
+- Register a visit against an existing card number
+- Detect and review possible duplicate files
+- Reset a patient's PIN after identity verification
 
+### Cashier and verification
+
+- Record file-opening and visit payments
+- Apply exemptions or coverage decisions
+- Void a payment
+- Review payment activity
+
+### Clinical staff
+
+- View the GOPD queue, ordered by priority and FIFO
+- Call the next patient who has passed the required payment/coverage gate
+- Mark a consultation completed
+- Retry pending call/completion actions after a network interruption
+
+### Administration
+
+- Cognito-backed staff accounts with role groups
+- Supervisor audit-log access
+- Audit events for patient, visit, payment, PIN, duplicate-review, call, and completion actions
+
+## System architecture
+
+```text
+Patient / staff browser
+          |
+          | HTTPS
+          v
+React 19 PWA (Vite)
+  - Cognito ID tokens
+  - PWA app-shell cache
+  - IndexedDB offline queue
+          |
+          v
+Amazon API Gateway REST API
+  - Staff Cognito authorizer
+  - Patient Cognito authorizer
+  - Public status, registration-status,
+    visit-type, PIN, and booking routes
+          |
+          v
+AWS Lambda (Node.js 24)
+  - Patient, visit, queue, payment,
+    booking, duplicate, and audit handlers
+          |
+          v
+Amazon DynamoDB
+  - Encounters table
+  - Events table
+  - Audit-events table
 ```
-React PWA  →  API Gateway (REST)  →  5 Lambda functions (Node.js 18)  →  DynamoDB (single table + GSI1)
-   │
-   └── Service worker (cached app shell) + IndexedDB (offline action queue + sync engine)
-```
 
-- **Frontend:** React 18 + Vite, installable as a PWA (Workbox via `vite-plugin-pwa`), shared queue state via Context + `useReducer`, polling paused on hidden tabs.
-- **API:** Amazon API Gateway (REST), CORS-enabled, stage-throttled (50 req/s overall, 10 req/s on check-in).
-- **Compute:** Five Node.js 18 Lambda functions — `check-in`, `get-queue`, `get-patient`, `call-next`, `update-status` — each with an IAM role scoped to only the DynamoDB actions it performs.
-- **Data:** A single DynamoDB table (`hospital-queue-encounters-dev`) holding patient profiles, daily encounters and a per-day queue counter, with a GSI sorting the live queue by priority then check-in time. On-demand billing — no capacity to provision or outgrow.
+The AWS SAM template is [`template-api-only.yaml`](template-api-only.yaml). It provisions the API, Cognito user pools and groups, Lambda functions, DynamoDB tables, IAM policies, throttling settings, CORS, and CloudFormation outputs.
 
-Full diagram and every endpoint's request/response shape: [`docs/GOPD-Architecture-and-API-Reference.docx`](docs/GOPD-Architecture-and-API-Reference.docx).
+### Main components
 
-## Tech stack
+| Component | Location | Role |
+| --- | --- | --- |
+| Patient application | [`frontend/src/App.jsx`](frontend/src/App.jsx) | Patient-facing tabs and routing |
+| Staff application | [`frontend/src/components/StaffApp.jsx`](frontend/src/components/StaffApp.jsx) | Role-filtered staff navigation |
+| API client | [`frontend/src/services/api.js`](frontend/src/services/api.js) | API requests and authentication headers |
+| Auth client | [`frontend/src/services/auth.js`](frontend/src/services/auth.js) | Cognito sign-in, sign-up, refresh, and session storage |
+| Queue state | [`frontend/src/context/QueueContext.jsx`](frontend/src/context/QueueContext.jsx) | Queue polling and offline action handling |
+| Offline storage | [`frontend/src/offline/`](frontend/src/offline/) | IndexedDB pending actions and synchronization |
+| Backend handlers | [`backend/lambdas/`](backend/lambdas/) | Lambda business logic |
+| Infrastructure | [`template-api-only.yaml`](template-api-only.yaml) | AWS SAM deployment |
 
-| Layer                  | Choice                                                   |
-| ---------------------- | -------------------------------------------------------- |
-| Frontend               | React 18, Vite, vite-plugin-pwa, idb (IndexedDB wrapper) |
-| API                    | Amazon API Gateway (REST)                                |
-| Compute                | AWS Lambda, Node.js 18.x                                 |
-| Data                   | Amazon DynamoDB (single-table design, on-demand)         |
-| Infrastructure as Code | AWS SAM                                                  |
+## Staff roles
 
-## Getting started
+The staff Cognito pool includes these groups:
 
-Prerequisites: an AWS account, AWS CLI v2, AWS SAM CLI, Node.js 18.x.
+- `RECEPTION`
+- `CASHIER`
+- `VERIFICATION`
+- `CLINICIAN`
+- `SUPERVISOR`
+- `RECORDS`
+
+The supervisor role is allowed across role-protected actions. Lambda handlers perform role checks in addition to API Gateway Cognito verification.
+
+Create staff users through Cognito administration and assign the appropriate group. The staff pool is configured with administrator-only user creation.
+
+## Patient and visit flow
+
+1. Reception or a patient creates a patient file.
+2. File-opening payment is recorded, or an exemption is applied.
+3. A permanent card number is issued when the file becomes active.
+4. Reception or the patient schedules a visit for a purpose of visit.
+5. The visit receives a visit reference and queue number.
+6. Cash, insurance, or emergency rules determine whether the visit is cleared.
+7. A clinician calls the next cleared patient.
+8. The clinician marks the consultation completed.
+9. The visit, payment, call, and completion events are recorded in audit logs.
+
+The visit and payment handlers are under active development; validate the configured fee, purpose, and coverage rules with the hospital before deployment.
+
+## API surface
+
+The deployed API is defined in [`template-api-only.yaml`](template-api-only.yaml). Major route groups include:
+
+| Route group | Authentication | Purpose |
+| --- | --- | --- |
+| `/register`, `/patient/profile`, `/patient/history`, `/patient/visit` | Patient Cognito | Patient file and account operations |
+| `/status/lookup`, `/register/status`, `/visit-types`, `/pin/set`, `/visits` | Public | Queue lookup, file status, PIN setup, visit types, and booking |
+| `/patients`, `/checkin`, `/queue/*`, `/patients/*` | Staff Cognito | Registration, check-in, queue, and patient status |
+| `/duplicates/*` | Staff Cognito | Duplicate-file review |
+| `/cashier/*` | Staff Cognito | File/visit payment and coverage operations |
+| `/audit` | Staff Cognito | Supervisor audit log |
+
+The template also includes a `SyncEventsFunction` source directory, but no matching SAM Lambda resource or API route is currently declared in the template.
+
+## Local frontend development
+
+### Prerequisites
+
+- Node.js 20.19+ or 22.12+ (compatible with the frontend toolchain)
+- npm
+- A deployed backend and its CloudFormation outputs
+
+### Install and configure
 
 ```bash
-# 1. Deploy the backend
-sam build -t template-api-only.yaml
-sam deploy --template-file .aws-sam/build/template.yaml \
-  --stack-name pulseflow-mvp --region us-west-2 \
-  --capabilities CAPABILITY_IAM --resolve-s3 --confirm-changeset
-
-# 2. Configure and run the frontend
 cd frontend
 npm install
-cat > .env.local <<'EOF'
-VITE_API_URL=<APIEndpoint output>
+```
+
+Create `frontend/.env.local`:
+
+```dotenv
+VITE_API_URL=<APIEndpoint>
 VITE_COGNITO_REGION=<AWS region>
-VITE_COGNITO_CLIENT_ID=<StaffUserPoolClientId output>
-VITE_PATIENT_COGNITO_CLIENT_ID=<PatientUserPoolClientId output>
-EOF
+VITE_COGNITO_CLIENT_ID=<StaffUserPoolClientId>
+VITE_PATIENT_COGNITO_CLIENT_ID=<PatientUserPoolClientId>
+```
+
+Do not use the staff app client ID for the patient app client.
+
+Start the frontend:
+
+```bash
 npm run dev
 ```
 
-Patient account signup uses the separate patient user pool; do not use the staff client ID for `VITE_PATIENT_COGNITO_CLIENT_ID`. Restart Vite after changing `.env.local`.
+### Frontend scripts
 
-Full step-by-step instructions, plus a troubleshooting section for every deployment error actually hit while building this (missing GSI, CORS, stale API URLs, `uuid` ESM issues, throttling) are in [`docs/GOPD-Deployment-Guide.docx`](docs/GOPD-Deployment-Guide.docx).
-
-To test the offline/PWA behaviour specifically, use a production build (`npm run build && npm run preview`) — the service worker is inactive under `npm run dev`.
-
-## Project structure
-
+```bash
+npm run dev      # Vite development server
+npm run build    # Production build
+npm run preview  # Preview the production build
+npm run lint     # ESLint
 ```
-backend/lambdas/
-  checkin/          # POST /checkin
-  get-queue/        # GET /queue/{dept}
-  get-patient/      # GET /patients/{id}
-  call-next/        # POST /queue/{dept}/call-next
-  update-status/    # PATCH /patients/{id}/status
+
+The PWA service worker is disabled by the Vite PWA development configuration. Test installability and cached-app behavior with `npm run build` followed by `npm run preview`.
+
+## Backend deployment
+
+### Prerequisites
+
+- AWS CLI v2
+- AWS SAM CLI
+- AWS credentials with permission to create the resources in the template
+- An AWS region that supports the configured Lambda runtime
+
+The template uses the Node.js 24 Lambda runtime and creates retainable Cognito user pools.
+
+### 1. Create the field encryption key
+
+The patient-registration handler encrypts sensitive fields with a 32-byte AES key stored in AWS Systems Manager Parameter Store.
+
+For `dev` in PowerShell:
+
+```powershell
+$key = node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))"
+aws ssm put-parameter `
+  --name "/pulseflow/dev/field-key" `
+  --type "SecureString" `
+  --value $key `
+  --overwrite
+```
+
+If deploying another environment, change both the parameter name and the SAM `Environment` parameter. The template expects `/pulseflow/<environment>/field-key`.
+
+### 2. Build and deploy
+
+From the repository root:
+
+```bash
+sam build --template-file template-api-only.yaml
+sam deploy --template-file .aws-sam/build/template.yaml --stack-name pulseflow-dev --parameter-overrides Environment=dev FileOpeningFee=4500 --capabilities CAPABILITY_IAM --resolve-s3 --region us-west-2
+```
+
+Replace `pulseflow-dev`, `dev`, `4500`, and `us-west-2` with the intended deployment values.
+
+`FileOpeningFee` is a configurable placeholder. Confirm the hospital's real fee before production use.
+
+### 3. Read the outputs
+
+```bash
+aws cloudformation describe-stacks --stack-name pulseflow-dev --query "Stacks[0].Outputs"
+```
+
+Use `APIEndpoint`, `StaffUserPoolClientId`, `PatientUserPoolClientId`, and the AWS region to populate `frontend/.env.local`.
+
+## Offline behavior
+
+The PWA caches the application shell and uses IndexedDB to queue:
+
+- `CALL_NEXT`
+- `UPDATE_STATUS`
+
+Pending actions are synchronized on reconnection and during queue polling. The app displays the pending count and a status notice. API responses are not cached by the service worker.
+
+Offline support does not currently queue patient registration, file creation, check-in, booking, or payment actions.
+
+## Testing and validation
+
+There is currently no automated unit or integration test suite in the repository.
+
+The root [`loadtest.mjs`](loadtest.mjs) script performs a basic registration and queue load check:
+
+```bash
+node loadtest.mjs <API_BASE> [count] [concurrency]
+```
+
+Example:
+
+```bash
+node loadtest.mjs https://abc123.execute-api.us-west-2.amazonaws.com/dev 200 10
+```
+
+The script sends check-ins, checks queue ordering and positions, and tests duplicate/invalid-input responses. It requires an API endpoint that accepts the requests and does not provision test data or clean it up.
+
+Run the frontend checks before deployment:
+
+```bash
+cd frontend
+npm run lint
+npm run build
+```
+
+## Repository layout
+
+```text
 frontend/
-  src/components/   # CheckInForm, StaffDashboard, PatientStatus, PatientCard, Nav
-  src/context/      # QueueContext — shared queue state + polling
-  src/offline/      # IndexedDB action queue + sync engine
-  src/services/     # api.js — thin fetch wrapper
-template-api-only.yaml   # AWS SAM template
-docs/                     # Architecture, API reference, deployment guide, user manual, demo script, final report
+  src/
+    components/       Patient, reception, cashier, queue, and audit views
+    context/          Queue state and polling
+    offline/          IndexedDB queue and sync engine
+    services/         API and Cognito clients
+backend/lambdas/
+  audit-log/
+  cashier/
+  call-next/
+  checkin/
+  duplicate-review/
+  get-patient/
+  get-queue/
+  patient-booking/
+  patient-lookup/
+  patient-register/
+  sync-events/
+  update-status/
+template-api-only.yaml
+loadtest.mjs
 ```
 
-## API summary
+## Security and operational limitations
 
-| Method & path                  | Purpose                                                          |
-| ------------------------------ | ---------------------------------------------------------------- |
-| `POST /checkin`                | Register a patient; returns a card number and queue number       |
-| `GET /queue/{dept}`            | The live, priority-ordered waiting list                          |
-| `GET /patients/{id}`           | A single patient's current status and queue position             |
-| `POST /queue/{dept}/call-next` | Call the next eligible patient (conditional update, race-safe)   |
-| `PATCH /patients/{id}/status`  | Mark a called patient's consultation completed (version-checked) |
-| `GET /audit?mine=true`         | View the signed-in staff member's recorded activity             |
-
-Full request/response shapes and error codes: [`docs/GOPD-Architecture-and-API-Reference.docx`](docs/GOPD-Architecture-and-API-Reference.docx).
-
-## Testing
-
-A 200-check-in load test (10 concurrent requests) passed in full: 200/200 registrations succeeded, all 33 emergency patients in the run were ordered ahead of routine patients, queue positions numbered correctly across a 601-patient queue, and duplicate/invalid-input checks returned the expected `409`/`400`. Median latency 646 ms, p95 in the 2.1–2.8 s range. Full results and the defect log from testing: [`docs/Day9-Test-Report.docx`](docs/Day9-Test-Report.docx).
-
-There is no automated unit or integration test suite yet — testing to date has been a combination of the load-test script (`loadtest.mjs`) and manual end-to-end verification, including a simulated offline/reconnect flow.
-
-## Security & known limitations
-
-This is a working prototype, not a production system. Before it touches real patient data:
-
-- **Patient authentication is being deployed.** Staff APIs use Cognito role checks, while patient accounts use a separate email-based Cognito pool for profile and history access. Public file status and queue lookup remain intentionally limited to avoid exposing patient details.
-- **Offline check-in isn't queued.** Only _Call Next_ and _Mark Completed_ are offline-capable; registering a new patient still requires a live connection.
-- **Emergency priority is self-selected**, not confirmed by a clinician at triage — a receptionist's selection goes straight to top-of-queue.
-- **Date handling uses UTC**, so visits between midnight and 1am Lagos time can fall on the "wrong" day.
-- **Status lookup only searches today's visits**, and there's no lookup by card number yet.
-- **Patient details aren't masked** on the staff dashboard — name and phone number are shown together on the same card.
-- **Activity history** shows audited profile, file, payment, duplicate-review, check-in, call, and visit-completion actions. Staff access is role-based, with supervisor audit access, but there is no automated test suite.
-
-The full, longer list — including what the original research PRD called for versus what the 14-day build actually shipped — is in [`docs/GOPD-Final-Project-Report.docx`](docs/GOPD-Final-Project-Report.docx).
+- This is a prototype. Conduct a formal security, privacy, clinical-safety, and compliance review before production use.
+- Cognito authorizers verify staff/patient tokens, and handlers perform role checks, but deployment and group provisioning must be operated carefully.
+- The API template uses `AllowOrigin: '*'`; restrict CORS for a production deployment.
+- File and patient data handling, encryption, backups, retention, deletion, breach response, consent, and audit retention need hospital-approved policies.
+- Sensitive field encryption depends on the SSM key existing before registration calls occur.
+- Staff and patient groups/policies should be reviewed against the least-privilege requirements of each deployment.
+- Offline behavior is limited to queue-call and status-completion actions.
+- Queue lookups depend on the server date. Confirm the intended time zone and midnight behavior for the deployment.
+- Emergency priority and coverage rules are workflow decisions that require clinical and operational approval.
+- The load-test script and manual checks are not a substitute for an automated test suite or clinical acceptance testing.
+- The repository includes several planning and report documents whose statements may describe earlier or target-state versions. Use the source code and SAM template as the implementation authority.
 
 ## Documentation
 
-| Document                                                                      | Covers                                                                        |
-| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| [Architecture & API Reference](docs/GOPD-Architecture-and-API-Reference.docx) | System diagram, every endpoint, every status/error code                       |
-| [Deployment Guide](docs/GOPD-Deployment-Guide.docx)                           | Build/deploy steps and real troubleshooting for every error hit along the way |
-| [User Manual](docs/GOPD-User-Manual.docx)                                     | How-to for reception, clinical staff, and patients                            
-| [Day 9 Test Report](docs/Day9-Test-Report.docx)                               | Load test results and the defect log from testing                             |
-| [Final Project Report](docs/GOPD-Final-Project-Report.docx)                   | The 14-day build journey, test summary, and known-limitations table           |
+The repository includes planning and reference documents at the root and Word deployment/manual/report documents in [`docs/`](docs/). These may describe earlier milestones or target requirements, so verify claims against the current source and template.
 
-## Author
+## License
 
-**Muntasir Oyeleye**
-[GitHub](https://github.com/mmoyeleye) · [LinkedIn](https://www.linkedin.com/in/muntasir-oyeleye)
+See [`LICENSE`](LICENSE).
