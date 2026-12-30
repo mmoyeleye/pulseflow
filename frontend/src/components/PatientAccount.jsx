@@ -15,6 +15,57 @@ import {
 } from "../services/api";
 import PatientRegistrationForm from "./PatientRegistrationForm";
 
+const READY = ["PAID", "COVERED", "WAIVED", "NOT_REQUIRED"];
+
+const PAY_TEXT = {
+  PENDING_PAYMENT: ["warn", "Awaiting payment"],
+  PENDING_COVERAGE: ["warn", "Awaiting insurance check"],
+  PAID: ["ok", "Paid"],
+  COVERED: ["ok", "Insurance confirmed"],
+  WAIVED: ["ok", "Fee waived"],
+  NOT_REQUIRED: ["ok", "No payment needed"],
+};
+
+const FILE_TEXT = {
+  PENDING_PAYMENT: ["warn", "Awaiting file-opening fee"],
+  ACTIVE: ["ok", "File active"],
+};
+
+const ACTION_TEXT = {
+  PROFILE_CREATED: "Patient file started",
+  FILE_FEE_PAID: "File-opening fee paid",
+  FILE_FEE_EXEMPTED: "File-opening fee covered by insurance or waived",
+  PATIENT_CHECKED_IN: "Visit registered",
+  PATIENT_CALLED: "Called to see the doctor",
+  VISIT_COMPLETED: "Consultation completed",
+  VISIT_FEE_PAID: "Visit fee paid",
+  VISIT_COVERAGE_CONFIRMED: "Insurance cover confirmed",
+  VISIT_FEE_WAIVED: "Visit fee waived",
+  VISIT_BOOKED: "Visit booked from phone",
+  PIN_SET: "PIN set",
+};
+
+// Where the patient is in the journey. Returns the index of the step to act on now.
+function journey(profile, today) {
+  const hasVisit = today && today.status && today.status !== "NOT_CHECKED_IN";
+  const paid = hasVisit && READY.includes(today.paymentStatus || "PAID");
+  const steps = [
+    { title: "Open your patient file", done: Boolean(profile) },
+    { title: "Pay the file-opening fee", done: profile?.fileStatus === "ACTIVE" },
+    { title: "Book today's visit", done: Boolean(hasVisit) },
+    { title: "Pay the visit fee or get insurance cleared", done: Boolean(paid) },
+    { title: "Wait to be called", done: Boolean(hasVisit && today.status === "COMPLETED") },
+  ];
+  const now = steps.findIndex((s) => !s.done);
+  return { steps, now };
+}
+
+function waitText(today) {
+  if (!today || today.position == null) return null;
+  if (today.position === 1) return "You are next.";
+  return `${today.position - 1} ahead of you, about ${today.estimatedWaitMinutes} minutes.`;
+}
+
 export default function PatientAccount({ session }) {
   const [mode, setMode] = useState("signin");
   const [name, setName] = useState("");
@@ -26,6 +77,7 @@ export default function PatientAccount({ session }) {
   const [busy, setBusy] = useState(false);
   const [profile, setProfile] = useState(null);
   const [history, setHistory] = useState(null);
+  const [historyError, setHistoryError] = useState("");
   const [profileMissing, setProfileMissing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [view, setView] = useState("overview");
@@ -35,13 +87,40 @@ export default function PatientAccount({ session }) {
   const [visitResult, setVisitResult] = useState(null);
   const [visitError, setVisitError] = useState("");
   const [visitBusy, setVisitBusy] = useState(false);
-  const [queueStatus, setQueueStatus] = useState(null);
+  const [today, setToday] = useState(null);
   const [queueError, setQueueError] = useState("");
   const [queueBusy, setQueueBusy] = useState(false);
 
   useEffect(() => {
     getVisitTypes().then((d) => setTypes(d.purposes)).catch(() => {});
   }, []);
+
+  async function refreshToday(p) {
+    const prof = p || profile;
+    if (!prof || prof.fileStatus !== "ACTIVE" || !prof.cardNumber) {
+      setToday(null);
+      return;
+    }
+    setQueueBusy(true);
+    setQueueError("");
+    try {
+      setToday(await lookupStatus(prof.cardNumber));
+    } catch (err) {
+      setQueueError(err.message);
+    } finally {
+      setQueueBusy(false);
+    }
+  }
+
+  async function loadHistory() {
+    setHistoryError("");
+    try {
+      setHistory(await getMyPatientHistory());
+    } catch (err) {
+      if (err.code === "PROFILE_NOT_FOUND") setHistory({ visits: [], audit: [] });
+      else setHistoryError(err.message);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -55,13 +134,8 @@ export default function PatientAccount({ session }) {
         const profileData = await getMyPatientProfile();
         if (!active) return;
         setProfile(profileData.profile);
-        try {
-          const historyData = await getMyPatientHistory();
-          if (active) setHistory(historyData);
-        } catch (historyError) {
-          if (historyError.code !== "PROFILE_NOT_FOUND") throw historyError;
-          if (active) setHistory({ visits: [], audit: [] });
-        }
+        refreshToday(profileData.profile);
+        loadHistory();
       } catch (err) {
         if (!active) return;
         if (err.code === "PROFILE_NOT_FOUND") {
@@ -78,6 +152,7 @@ export default function PatientAccount({ session }) {
 
     loadDashboard();
     return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
 
   async function submit(e) {
@@ -109,47 +184,13 @@ export default function PatientAccount({ session }) {
     setVisitResult(null);
     setVisitBusy(true);
     try {
-      setVisitResult(
-        await schedulePatientVisit({
-          purpose,
-          note: visitReason.trim(),
-        }),
-      );
+      setVisitResult(await schedulePatientVisit({ purpose, note: visitReason.trim() }));
+      refreshToday();
+      loadHistory();
     } catch (err) {
       setVisitError(err.message);
     } finally {
       setVisitBusy(false);
-    }
-  }
-
-  async function openPayment() {
-    setView("payment");
-    setQueueError("");
-    if (profile?.fileStatus === "ACTIVE" && profile.cardNumber) {
-      try {
-        setQueueStatus(await lookupStatus(profile.cardNumber));
-      } catch (err) {
-        setQueueError(err.message);
-      }
-    }
-  }
-
-  async function loadQueue() {
-    setView("queue");
-    setQueueError("");
-    setQueueStatus(null);
-    if (!profile?.cardNumber) {
-      setQueueError("Your permanent card number is not available yet.");
-      return;
-    }
-
-    setQueueBusy(true);
-    try {
-      setQueueStatus(await lookupStatus(profile.cardNumber));
-    } catch (err) {
-      setQueueError(err.message);
-    } finally {
-      setQueueBusy(false);
     }
   }
 
@@ -161,7 +202,7 @@ export default function PatientAccount({ session }) {
     try {
       const profileData = await getMyPatientProfile();
       setProfile(profileData.profile);
-      setHistory(await getMyPatientHistory());
+      loadHistory();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -169,145 +210,193 @@ export default function PatientAccount({ session }) {
     }
   }
 
+  const back = <button type="button" onClick={() => setView("overview")}>← Back to dashboard</button>;
+
+  /* ---------- signed in ---------- */
   if (session) {
+    const { steps, now } = journey(profile, today);
+    const fileBadge = profile && (FILE_TEXT[profile.fileStatus] || ["", profile.fileStatus]);
+    const todayPay = today && today.paymentStatus && (PAY_TEXT[today.paymentStatus] || ["", today.paymentStatus]);
+    const hasVisit = today && today.status && today.status !== "NOT_CHECKED_IN";
+
     return (
-      <main className="page-content" style={{ maxWidth: 760, margin: "0 auto" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <h1>My patient account</h1>
+      <main className="page-content">
+        <div className="row-between" style={{ marginBottom: 12 }}>
+          <div>
+            <h1 style={{ marginBottom: 2 }}>{profile ? `Hello, ${profile.name.split(" ")[0]}` : "My patient account"}</h1>
+            <span className="muted">{session.email}</span>
+          </div>
           <button type="button" onClick={signOutPatient}>Sign out</button>
         </div>
-        {error && <p role="alert" style={{ color: "#b91c1c" }}>{error}</p>}
-        {loading && <p>Loading your dashboard…</p>}
+
+        {error && <p role="alert" className="alert">{error}</p>}
+        {loading && <p className="muted">Loading your dashboard…</p>}
+
         {!loading && profileMissing && view === "overview" && (
-          <section>
-            <h2>Welcome to your patient dashboard</h2>
-            <p>Complete your patient profile to get your card number and use every dashboard action.</p>
-            <button type="button" onClick={() => setView("complete-profile")}>
-              Complete my profile
+          <div className="card">
+            <h2>Welcome</h2>
+            <p>Your account is ready. Add your personal details once to open your patient file and get your card number.</p>
+            <button type="button" className="btn-primary" onClick={() => setView("complete-profile")}>
+              Open my patient file
             </button>
-          </section>
+          </div>
         )}
         {!loading && profileMissing && view === "complete-profile" && (
-          <section>
-            <button type="button" onClick={() => setView("overview")}>Back to dashboard</button>
-            <h2>Complete your patient profile</h2>
-            <p>Your account is ready. Add your personal details to open your patient file.</p>
-            <PatientRegistrationForm
-              mode="self"
-              defaultEmail={session.email}
-              onSubmit={registerSelf}
-              onDone={completeProfile}
-            />
+          <section className="stack">
+            {back}
+            <h2>Open your patient file</h2>
+            <PatientRegistrationForm mode="self" defaultEmail={session.email} onSubmit={registerSelf} onDone={completeProfile} />
           </section>
         )}
+
         {profile && view === "overview" && (
-          <>
-            <section>
-              <h2>Profile</h2>
-              <dl style={{ display: "grid", gridTemplateColumns: "max-content 1fr", gap: "8px 16px" }}>
-                <dt>Name</dt><dd style={{ margin: 0 }}>{profile.name}</dd>
-                <dt>Email</dt><dd style={{ margin: 0 }}>{profile.email}</dd>
-                <dt>Date of birth</dt><dd style={{ margin: 0 }}>{profile.dob}</dd>
-                <dt>Card number</dt><dd style={{ margin: 0 }}>{profile.cardNumber || "Issued after payment"}</dd>
-                <dt>File status</dt><dd style={{ margin: 0 }}>{profile.fileStatus}</dd>
-                <dt>Payment status</dt><dd style={{ margin: 0 }}>{profile.feeStatus}</dd>
-              </dl>
-            </section>
-            <section aria-labelledby="patient-actions" style={{ marginTop: 28 }}>
-              <h2 id="patient-actions">What would you like to do?</h2>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12 }}>
-                <button type="button" onClick={() => setView("schedule")}>Schedule a visit</button>
-                <button type="button" onClick={() => setView("history")}>View my history</button>
-                <button type="button" onClick={loadQueue}>View my queue position</button>
-                <button type="button" onClick={() => setView("file")}>View my file</button>
-                <button type="button" onClick={openPayment}>Payments</button>
+          <div className="stack">
+            <div className="card">
+              <div className="row-between">
+                <div>
+                  <p className="muted" style={{ margin: 0 }}>Card number</p>
+                  <p className="big" style={{ margin: 0 }}>{profile.cardNumber || "Not issued yet"}</p>
+                </div>
+                <span className={"badge " + fileBadge[0]}>{fileBadge[1]}</span>
               </div>
-            </section>
-          </>
-        )}
-        {profile && view === "file" && (
-          <section>
-            <button type="button" onClick={() => setView("overview")}>Back to dashboard</button>
-            <h2>My patient file</h2>
-            <dl style={{ display: "grid", gridTemplateColumns: "max-content 1fr", gap: "8px 16px" }}>
-              <dt>Name</dt><dd style={{ margin: 0 }}>{profile.name}</dd>
-              <dt>Card number</dt><dd style={{ margin: 0 }}>{profile.cardNumber || "Issued after payment"}</dd>
-              <dt>Registration reference</dt><dd style={{ margin: 0 }}>{profile.registrationRef}</dd>
-              <dt>File status</dt><dd style={{ margin: 0 }}>{profile.fileStatus}</dd>
-              <dt>Coverage</dt><dd style={{ margin: 0 }}>{profile.category}</dd>
-              <dt>Phone</dt><dd style={{ margin: 0 }}>{profile.phone || "Not provided"}</dd>
-              <dt>Address</dt><dd style={{ margin: 0 }}>{profile.address || "Not provided"}</dd>
-            </dl>
-          </section>
-        )}
-        {profile && view === "payment" && (
-          <section>
-            <button type="button" onClick={() => setView("overview")}>Back to dashboard</button>
-            <h2>Make a payment</h2>
-            {profile.fileStatus === "PENDING_PAYMENT" ? (
-              <>
-                <p>File-opening fee: <strong>₦{profile.feeDue}</strong></p>
-                <p>Registration reference: <strong>{profile.registrationRef}</strong></p>
-                <p>
-                  Take this reference to the hospital cashier. The cashier will record your
-                  payment and issue your permanent card number.
+              {profile.fileStatus === "PENDING_PAYMENT" && (
+                <p className="alert warn" style={{ marginTop: 12, marginBottom: 0 }}>
+                  Take reference <strong>{profile.registrationRef}</strong> to the cashier and pay ₦{profile.feeDue} to get your card number.
                 </p>
-              </>
-            ) : (
-              <>
-                <p>Your file is active and there is no file-opening payment due.</p>
-                <p>File fee status: <strong>{profile.feeStatus}</strong></p>
-                {queueError && <p role="alert" style={{ color: "#b91c1c" }}>{queueError}</p>}
-                {queueStatus && queueStatus.visitRef && (
-                  <div style={{ marginTop: 12 }}>
-                    <h3>Today's visit ({queueStatus.purpose || "visit"})</h3>
-                    <p>Visit reference: <strong>{queueStatus.visitRef}</strong></p>
-                    {queueStatus.paymentStatus === "PENDING_PAYMENT" && (
-                      <p>
-                        Fee: <strong>₦{queueStatus.feeDue}</strong>. Pay at the hospital cashier and show
-                        this reference. You can only be called after payment is recorded.
-                      </p>
-                    )}
-                    {queueStatus.paymentStatus === "PENDING_COVERAGE" && (
-                      <p>The verification desk will confirm your insurance cover when you arrive.</p>
-                    )}
-                    {["PAID", "COVERED", "WAIVED", "NOT_REQUIRED"].includes(queueStatus.paymentStatus) && (
-                      <p>Payment status: <strong>{queueStatus.paymentStatus}</strong>. You are cleared to be called.</p>
-                    )}
-                  </div>
-                )}
-                {queueStatus && queueStatus.status === "NOT_CHECKED_IN" && (
-                  <p>You have no visit today, so there is nothing to pay.</p>
-                )}
-              </>
-            )}
-          </section>
-        )}
-        {profile && view === "schedule" && (
-          <section>
-            <button type="button" onClick={() => setView("overview")}>Back to dashboard</button>
-            <h2>Schedule a visit</h2>
-            <p>Register your visit for today and join the GOPD queue.</p>
-            {visitResult ? (
-              <div role="status" style={{ marginTop: 16 }}>
-                <p><strong>Visit registered.</strong></p>
-                <p>Visit reference: <strong style={{ fontSize: 22, letterSpacing: 1 }}>{visitResult.visitRef}</strong></p>
-                <p>Queue number: <strong>{visitResult.queueNumber}</strong> · {visitResult.purposeLabel}</p>
-                {visitResult.paymentStatus === "PENDING_PAYMENT" && <p>Fee: <strong>₦{visitResult.feeDue}</strong></p>}
-                {visitResult.estimatedWaitMinutes && (
-                  <p>
-                    People ahead of you: {visitResult.peopleAhead}. Estimated wait: about{" "}
-                    {visitResult.estimatedWaitMinutes.low} to {visitResult.estimatedWaitMinutes.high} minutes
-                    once you are cleared.
+              )}
+            </div>
+
+            {hasVisit && (
+              <div className="card">
+                <div className="row-between">
+                  <h3 style={{ margin: 0 }}>Today's visit</h3>
+                  {todayPay && <span className={"badge " + todayPay[0]}>{todayPay[1]}</span>}
+                </div>
+                <dl className="kv" style={{ marginTop: 10 }}>
+                  <dt>Visit reference</dt><dd>{today.visitRef || "—"}</dd>
+                  <dt>Reason</dt><dd>{today.purpose || "—"}</dd>
+                  <dt>Queue number</dt><dd>{today.queueNumber}</dd>
+                  <dt>Status</dt><dd>{today.status === "CHECKED_IN" ? "Waiting" : today.status === "CALLED" ? "Being seen" : "Completed"}</dd>
+                </dl>
+                {today.paymentStatus === "PENDING_PAYMENT" && (
+                  <p className="alert warn" style={{ marginTop: 12, marginBottom: 0 }}>
+                    Pay ₦{today.feeDue} at the cashier with reference {today.visitRef}. Your place counts once payment is recorded.
                   </p>
                 )}
-                <p>{visitResult.instructions}</p>
-                <button type="button" onClick={loadQueue}>View my queue position</button>
+                {today.paymentStatus === "PENDING_COVERAGE" && (
+                  <p className="alert warn" style={{ marginTop: 12, marginBottom: 0 }}>
+                    The verification desk will confirm your insurance when you arrive.
+                  </p>
+                )}
+                {waitText(today) && <p style={{ marginTop: 12, marginBottom: 0 }}><strong>{waitText(today)}</strong></p>}
+                <button type="button" style={{ marginTop: 12 }} onClick={() => refreshToday()} disabled={queueBusy}>
+                  {queueBusy ? "Refreshing…" : "Refresh"}
+                </button>
+              </div>
+            )}
+
+            <div className="card">
+              <h3>Your journey</h3>
+              <ol className="steps">
+                {steps.map((s, i) => (
+                  <li key={s.title} className={s.done ? "done" : i === now ? "now" : ""}>
+                    <span className="dot">{s.done ? "✓" : i + 1}</span>
+                    <span className="title">{s.title}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+
+            <div className="grid grid-2">
+              <button type="button" className="card tile" disabled={profile.fileStatus !== "ACTIVE"} onClick={() => { setVisitResult(null); setView("schedule"); }}>
+                <strong>Book a visit</strong><span>{profile.fileStatus === "ACTIVE" ? "Choose why you are coming" : "Available once your file is active"}</span>
+              </button>
+              <button type="button" className="card tile" onClick={() => setView("history")}>
+                <strong>My history</strong><span>Past visits and file activity</span>
+              </button>
+              <button type="button" className="card tile" onClick={() => setView("file")}>
+                <strong>My file</strong><span>Details, reference and coverage</span>
+              </button>
+              <button type="button" className="card tile" onClick={() => setView("payment")}>
+                <strong>Payments</strong><span>What you owe and how to pay</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {profile && view === "file" && (
+          <section className="stack">
+            {back}
+            <div className="card">
+              <h2>My patient file</h2>
+              <dl className="kv">
+                <dt>Name</dt><dd>{profile.name}</dd>
+                <dt>Card number</dt><dd>{profile.cardNumber || "Issued after payment"}</dd>
+                <dt>Registration reference</dt><dd>{profile.registrationRef}</dd>
+                <dt>File status</dt><dd>{profile.fileStatus}</dd>
+                <dt>Coverage</dt><dd>{profile.category}</dd>
+                <dt>Date of birth</dt><dd>{profile.dob}</dd>
+                <dt>Phone</dt><dd>{profile.phone || "Not provided"}</dd>
+                <dt>Address</dt><dd>{profile.address || "Not provided"}</dd>
+              </dl>
+            </div>
+          </section>
+        )}
+
+        {profile && view === "payment" && (
+          <section className="stack">
+            {back}
+            <div className="card">
+              <h2>Payments</h2>
+              {profile.fileStatus === "PENDING_PAYMENT" ? (
+                <>
+                  <p>File-opening fee: <strong>₦{profile.feeDue}</strong></p>
+                  <p>Registration reference: <strong>{profile.registrationRef}</strong></p>
+                  <p className="muted">Take this reference to the hospital cashier. The cashier records your payment and issues your card number.</p>
+                </>
+              ) : (
+                <p>File-opening fee: <strong>{profile.feeStatus === "EXEMPT" ? "covered" : "paid"}</strong>. Nothing is due.</p>
+              )}
+              {hasVisit ? (
+                <div style={{ marginTop: 14 }}>
+                  <h3>Today's visit ({today.purpose || "visit"})</h3>
+                  <p>Visit reference: <strong>{today.visitRef}</strong></p>
+                  {today.paymentStatus === "PENDING_PAYMENT" && <p>Fee: <strong>₦{today.feeDue}</strong>. Pay at the cashier and show the reference.</p>}
+                  {today.paymentStatus === "PENDING_COVERAGE" && <p>The verification desk will confirm your insurance cover.</p>}
+                  {READY.includes(today.paymentStatus) && <p className="alert ok">Cleared. You can be called.</p>}
+                </div>
+              ) : profile.fileStatus === "ACTIVE" ? (
+                <p className="muted">You have no visit today, so there is nothing to pay.</p>
+              ) : null}
+            </div>
+          </section>
+        )}
+
+        {profile && view === "schedule" && (
+          <section className="stack">
+            {back}
+            {visitResult ? (
+              <div className="card" role="status">
+                <p className="badge ok">Visit booked</p>
+                <h2 style={{ marginTop: 10 }}>{visitResult.purposeLabel}</h2>
+                <p className="muted" style={{ margin: 0 }}>Visit reference</p>
+                <p className="big">{visitResult.visitRef}</p>
+                <p>Queue number <strong>{visitResult.queueNumber}</strong>
+                  {visitResult.paymentStatus === "PENDING_PAYMENT" && <> · Fee <strong>₦{visitResult.feeDue}</strong></>}</p>
+                {visitResult.estimatedWaitMinutes && (
+                  <p className="muted">
+                    About {visitResult.peopleAhead} ahead of you, roughly {visitResult.estimatedWaitMinutes.low} to{" "}
+                    {visitResult.estimatedWaitMinutes.high} minutes once you are cleared.
+                  </p>
+                )}
+                <p className="alert info">{visitResult.instructions}</p>
+                <button type="button" onClick={() => setView("overview")}>Back to dashboard</button>
               </div>
             ) : (
-              <form onSubmit={scheduleVisit} style={{ display: "grid", gap: 12, marginTop: 16 }}>
+              <form onSubmit={scheduleVisit} className="card stack">
+                <h2 style={{ margin: 0 }}>Book a visit</h2>
                 <label>
-                  Purpose of visit
+                  Why are you coming?
                   <select value={purpose} required onChange={(e) => setPurpose(e.target.value)}>
                     <option value="">Select…</option>
                     {types.map((t) => <option key={t.key} value={t.key}>{t.label} (₦{t.fee})</option>)}
@@ -315,67 +404,52 @@ export default function PatientAccount({ session }) {
                 </label>
                 <label>
                   Anything else? (optional)
-                  <input value={visitReason} maxLength={200}
-                    onChange={(e) => setVisitReason(e.target.value)} />
+                  <input value={visitReason} maxLength={200} onChange={(e) => setVisitReason(e.target.value)} />
                 </label>
-                <p style={{ fontSize: 13, margin: 0 }}>
+                <p className="muted" style={{ margin: 0 }}>
                   Your coverage ({profile.category}) comes from your file. Insured patients are cleared by the
-                  verification desk when they arrive. For an emergency, come straight to the hospital.
+                  verification desk when they arrive. For an emergency, go straight to the hospital.
                 </p>
-                {visitError && <p role="alert" style={{ color: "#b91c1c" }}>{visitError}</p>}
-                <button type="submit" disabled={visitBusy}>{visitBusy ? "Scheduling…" : "Schedule visit"}</button>
+                {visitError && <p role="alert" className="alert">{visitError}</p>}
+                <button type="submit" disabled={visitBusy}>{visitBusy ? "Booking…" : "Book visit"}</button>
               </form>
             )}
           </section>
         )}
+
         {profile && view === "history" && (
-          <section>
-            <button type="button" onClick={() => setView("overview")}>Back to dashboard</button>
-            <h2>My history</h2>
-            {!history && <p>Loading history…</p>}
-            {history?.visits?.length === 0 && history?.audit?.length === 0 && <p>No visit or account history yet.</p>}
-            {history?.visits?.map((visit) => (
-              <article key={`${visit.patientId}-${visit.createdAt}`} style={{ borderBottom: "1px solid #ddd", padding: "10px 0" }}>
-                <strong>{visit.createdAt ? new Date(visit.createdAt).toLocaleString() : "Visit"}</strong>
-                <div>
-                  {visit.purposeLabel ? visit.purposeLabel + " · " : ""}Queue #{visit.queueNumber || "—"} · {visit.status || "—"}
-                  {visit.paymentStatus ? " · " + visit.paymentStatus : ""}
+          <section className="stack">
+            {back}
+            <div className="card">
+              <h2>My visits</h2>
+              {historyError && <p role="alert" className="alert">Could not load your history: {historyError}</p>}
+              {!history && !historyError && <p className="muted">Loading…</p>}
+              {history && history.visits.length === 0 && <p className="muted">No visits yet.</p>}
+              {history && history.visits.map((v) => (
+                <div key={`${v.patientId}-${v.createdAt}`} className="row-between" style={{ borderTop: "1px solid var(--line)", padding: "10px 0" }}>
+                  <div>
+                    <strong>{v.purposeLabel || "Visit"}</strong>
+                    <div className="muted">
+                      {v.createdAt ? new Date(v.createdAt).toLocaleString("en-NG", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" }) : ""}
+                      {v.queueNumber ? ` · queue ${v.queueNumber}` : ""}
+                    </div>
+                  </div>
+                  <span className="badge">{v.status === "COMPLETED" ? "Completed" : v.status === "CALLED" ? "Seen" : "Waiting"}</span>
                 </div>
-              </article>
-            ))}
-            {history?.audit?.map((item) => (
-              <article key={item.id} style={{ borderBottom: "1px solid #ddd", padding: "10px 0" }}>
-                <strong>{item.action.replace(/_/g, " ")}</strong>
-                {item.at && <div>{new Date(item.at).toLocaleString()}</div>}
-              </article>
-            ))}
-          </section>
-        )}
-        {profile && view === "queue" && (
-          <section>
-            <button type="button" onClick={() => setView("overview")}>Back to dashboard</button>
-            <h2>My queue position</h2>
-            {queueBusy && <p>Checking your position…</p>}
-            {queueError && <p role="alert" style={{ color: "#b91c1c" }}>{queueError}</p>}
-            {queueStatus && queueStatus.status === "NOT_CHECKED_IN" && (
-              <p>You are not in today's queue. Schedule a visit to join it.</p>
-            )}
-            {queueStatus && queueStatus.status !== "NOT_CHECKED_IN" && (
-              <>
-                <p>Queue number: <strong>{queueStatus.queueNumber}</strong>
-                  {queueStatus.visitRef && <> · Visit reference {queueStatus.visitRef}</>}</p>
-                <p>Status: {queueStatus.status}</p>
-                {queueStatus.paymentStatus === "PENDING_PAYMENT" && (
-                  <p>Your place counts once the cashier records your payment of ₦{queueStatus.feeDue}.</p>
-                )}
-                {queueStatus.paymentStatus === "PENDING_COVERAGE" && (
-                  <p>Your place counts once the verification desk confirms your insurance.</p>
-                )}
-                {queueStatus.position != null && <p>People ahead of you: {queueStatus.position - 1}</p>}
-                {queueStatus.estimatedWaitMinutes != null && (
-                  <p>Estimated wait: about {queueStatus.estimatedWaitMinutes} min</p>
-                )}
-              </>
+              ))}
+            </div>
+            {history && history.audit.length > 0 && (
+              <div className="card">
+                <h3>File activity</h3>
+                <ul className="timeline">
+                  {history.audit.map((a) => (
+                    <li key={a.id}>
+                      <strong>{ACTION_TEXT[a.action] || a.action.replace(/_/g, " ").toLowerCase()}</strong>
+                      <div className="muted">{a.at ? new Date(a.at).toLocaleString("en-NG", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" }) : ""}</div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </section>
         )}
@@ -383,28 +457,35 @@ export default function PatientAccount({ session }) {
     );
   }
 
+  /* ---------- signed out ---------- */
   return (
-    <main className="page-content" style={{ maxWidth: 420, margin: "0 auto" }}>
-      <h1>Patient account</h1>
-      <div style={{ display: "flex", gap: 8 }}>
-        <button type="button" onClick={() => setMode("signin")} disabled={mode === "signin"}>Sign in</button>
-        <button type="button" onClick={() => setMode("signup")} disabled={mode === "signup"}>Create account</button>
+    <main className="page-content" style={{ maxWidth: 440 }}>
+      <div className="card stack">
+        <h1 style={{ marginBottom: 0 }}>{mode === "signup" ? "Create your account" : "Patient sign in"}</h1>
+        <div className="row">
+          <button type="button" className={mode === "signin" ? "btn-primary" : ""} onClick={() => { setMode("signin"); setError(""); }}>Sign in</button>
+          <button type="button" className={mode === "signup" ? "btn-primary" : ""} onClick={() => { setMode("signup"); setError(""); }}>Create account</button>
+        </div>
+        <form onSubmit={submit} className="stack">
+          {mode === "signup" && !needsConfirmation && (
+            <label>Full name<input value={name} onChange={(e) => setName(e.target.value)} required autoComplete="name" /></label>
+          )}
+          <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" /></label>
+          {!needsConfirmation ? (
+            <label>Password
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={10}
+                autoComplete={mode === "signup" ? "new-password" : "current-password"} />
+              {mode === "signup" && <span className="muted" style={{ fontWeight: 400 }}>At least 10 characters with upper case, lower case and a number.</span>}
+            </label>
+          ) : (
+            <label>Verification code from your email<input value={code} onChange={(e) => setCode(e.target.value)} required inputMode="numeric" /></label>
+          )}
+          {error && <p role="alert" className="alert">{error}</p>}
+          <button type="submit" disabled={busy}>
+            {busy ? "Please wait…" : needsConfirmation ? "Verify email" : mode === "signup" ? "Create account" : "Sign in"}
+          </button>
+        </form>
       </div>
-      <form onSubmit={submit} style={{ display: "grid", gap: 12, marginTop: 16 }}>
-        {mode === "signup" && (
-          <input placeholder="Full name" value={name} onChange={(e) => setName(e.target.value)} required />
-        )}
-        <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-        {!needsConfirmation ? (
-          <input type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={10} />
-        ) : (
-          <input placeholder="Email verification code" value={code} onChange={(e) => setCode(e.target.value)} required />
-        )}
-        {error && <p role="alert" style={{ color: "#b91c1c" }}>{error}</p>}
-        <button type="submit" disabled={busy}>
-          {busy ? "Please wait…" : needsConfirmation ? "Verify email" : mode === "signup" ? "Create account" : "Sign in"}
-        </button>
-      </form>
     </main>
   );
 }
