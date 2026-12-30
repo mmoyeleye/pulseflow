@@ -20,8 +20,8 @@ const respond = (statusCode, body) => ({
   body: JSON.stringify(body),
 });
 
-// Same UTC date the check-in and queue Lambdas use
-const today = () => new Date().toISOString().split("T")[0];
+// The hospital day is the Lagos day, same as the check-in and queue Lambdas
+const today = () => new Date(Date.now() + 3600 * 1000).toISOString().split("T")[0];
 
 exports.handler = async (event) => {
   try {

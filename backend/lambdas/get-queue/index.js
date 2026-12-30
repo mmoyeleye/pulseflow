@@ -18,7 +18,8 @@ const respond = (statusCode, body) => ({
   body: JSON.stringify(body),
 });
 
-const today = () => new Date().toISOString().split("T")[0];
+// The hospital day is the Lagos day (UTC+1, no daylight saving)
+const today = () => new Date(Date.now() + 3600 * 1000).toISOString().split("T")[0];
 
 // Same rule as call-next: only these may be called
 const READY = ["PAID", "COVERED", "WAIVED", "NOT_REQUIRED"];

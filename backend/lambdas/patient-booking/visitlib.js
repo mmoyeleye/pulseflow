@@ -19,6 +19,27 @@ const PURPOSES = {
 
 const MINUTES_PER_PATIENT = 10;
 
+// The hospital day is the Lagos day (UTC+1, no daylight saving)
+const lagosDate = () => new Date(Date.now() + 3600 * 1000).toISOString().split("T")[0];
+
+// Fees can be changed by a supervisor (stored as CONFIG#FEES). A purpose with no saved fee
+// uses the default above. Returns the purposes with the fees in force right now.
+async function loadPurposes(db, table) {
+  let saved = {};
+  try {
+    const res = await db.get({ TableName: table, Key: { PK: "CONFIG#FEES", SK: "CONFIG" } }).promise();
+    saved = (res.Item && res.Item.fees) || {};
+  } catch (err) {
+    console.error("FEE_CONFIG_READ_FAILED", err);
+  }
+  const out = {};
+  for (const [key, p] of Object.entries(PURPOSES)) {
+    const fee = saved[key];
+    out[key] = { label: p.label, fee: Number.isInteger(fee) && fee >= 0 ? fee : p.fee };
+  }
+  return out;
+}
+
 function estimateRange(ahead) {
   const low = Math.round(ahead * MINUTES_PER_PATIENT * 0.7);
   const high = Math.round(ahead * MINUTES_PER_PATIENT * 1.4) + 10;
@@ -80,8 +101,8 @@ function paymentFor(patientType, purposeFee) {
 // Creates today's visit for an ACTIVE patient file. Returns { conflict } when the patient
 // already has an open visit today, otherwise { visit, ahead, estimate }.
 async function createVisit(db, table, profile, o) {
-  const purpose = PURPOSES[o.purpose];
-  const today = new Date().toISOString().split("T")[0];
+  const purpose = (await loadPurposes(db, table))[o.purpose];
+  const today = lagosDate();
   const timestamp = new Date().toISOString();
 
   const activeRes = await db
@@ -161,6 +182,7 @@ async function createVisit(db, table, profile, o) {
     lastUpdatedAt: timestamp,
     lastUpdatedBy: o.actorId || "PATIENT",
     createdBy: o.actorId || "PATIENT",
+    ...(o.extra || {}),
     GSI1PK: `${pk}#QUEUE`,
     GSI1SK: `${isEmergency ? 0 : 1}#${timestamp}`,
   };
@@ -174,4 +196,4 @@ async function createVisit(db, table, profile, o) {
 const READY_STATUSES = ["PAID", "COVERED", "WAIVED", "NOT_REQUIRED"];
 const isReady = (item) => !item.paymentStatus || READY_STATUSES.includes(item.paymentStatus);
 
-module.exports = { DEPT, PURPOSES, estimateRange, createVisit, READY_STATUSES, isReady };
+module.exports = { DEPT, PURPOSES, estimateRange, createVisit, READY_STATUSES, isReady, lagosDate, loadPurposes };

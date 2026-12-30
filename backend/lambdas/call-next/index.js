@@ -19,7 +19,8 @@ const respond = (statusCode, body) => ({
   body: JSON.stringify(body),
 });
 
-const today = () => new Date().toISOString().split("T")[0];
+// The hospital day is the Lagos day (UTC+1, no daylight saving)
+const today = () => new Date(Date.now() + 3600 * 1000).toISOString().split("T")[0];
 
 // Payment gate: only a visit that is paid, covered, waived or an emergency may be called.
 // Visits created before payment tracking existed have no paymentStatus and count as ready.

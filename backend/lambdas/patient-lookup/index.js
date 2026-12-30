@@ -81,7 +81,7 @@ exports.handler = async (event) => {
       if (mainRes.Item) patientIds.push(mainRes.Item.patientId);
     }
 
-    const today = new Date().toISOString().split("T")[0];
+    const today = new Date(Date.now() + 3600 * 1000).toISOString().split("T")[0]; // Lagos day, same as the queue
     let visit = null;
     for (const pid of patientIds) {
       const visitRes = await dynamodb
