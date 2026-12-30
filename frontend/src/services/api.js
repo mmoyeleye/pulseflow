@@ -200,3 +200,21 @@ export const visitWaiver = (ref, note) =>
     method: "POST",
     body: JSON.stringify({ note }),
   });
+
+// Emergency desk: a patient with no file, linked to a file later
+export const emergencyRegister = (payload) =>
+  request("/emergency", { method: "POST", body: JSON.stringify(payload) });
+
+export const emergencyOpen = () => request("/emergency/open");
+
+export const emergencyLink = (visitRef, payload) =>
+  request("/emergency/" + encodeURIComponent(visitRef) + "/link", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+// Fees: staff read, supervisor changes
+export const getStaffFees = () => request("/config/fees");
+
+export const saveFees = (fees) =>
+  request("/config/fees", { method: "POST", body: JSON.stringify({ fees }) });
