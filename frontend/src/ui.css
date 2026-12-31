@@ -17,6 +17,7 @@
   --info: #3730a3;
   --info-soft: #e0e7ff;
   --radius: 12px;
+  color-scheme: light;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   color: var(--ink);
   line-height: 1.5;
@@ -24,7 +25,7 @@
 
 html, body { background: var(--bg); color: var(--ink); }
 body { display: block; place-items: initial; margin: 0; min-width: 0; }
-#root { max-width: none; margin: 0; padding: 0; text-align: left; }
+#root { display: block; width: auto; max-width: none; margin: 0; padding: 0; border: 0; text-align: left; min-height: 0; }
 .app { min-height: 100vh; text-align: left; }
 
 h1, h2, h3 { line-height: 1.2; color: var(--ink); margin: 0 0 12px; }

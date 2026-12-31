@@ -29,57 +29,41 @@ export default function LoginScreen() {
 
   return (
     <div className="app">
-      <main
-        className="page-content"
-        style={{ maxWidth: 380, margin: "0 auto" }}
-      >
-        <h1>Staff sign in</h1>
-        <form onSubmit={submit} style={{ display: "grid", gap: 12 }}>
-          <input
-            type="email"
-            placeholder="Email"
-            value={email}
-            required
-            onChange={(e) => setEmail(e.target.value)}
-            disabled={!!challengeSession}
-          />
-          {!challengeSession ? (
-            <input
-              type="password"
-              placeholder="Password"
-              value={password}
-              required
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          ) : (
-            <>
-              <p>
-                First sign-in: choose a new password (10+ characters, upper and
-                lower case, a number).
-              </p>
-              <input
-                type="password"
-                placeholder="New password"
-                value={newPassword}
-                required
-                minLength={10}
-                onChange={(e) => setNewPassword(e.target.value)}
-              />
-            </>
-          )}
-          {error && (
-            <p role="alert" style={{ color: "#b91c1c" }}>
-              {error}
-            </p>
-          )}
-          <button type="submit" disabled={busy}>
-            {busy
-              ? "Please wait…"
-              : challengeSession
-                ? "Set password"
-                : "Sign in"}
-          </button>
-        </form>
+      <main className="page-content" style={{ maxWidth: 400, paddingTop: 64 }}>
+        <p className="brand" style={{ margin: "0 0 8px" }}>PulseFlow Staff</p>
+        <div className="card">
+          <h1 style={{ fontSize: "1.4rem" }}>{challengeSession ? "Choose a new password" : "Staff sign in"}</h1>
+          <form onSubmit={submit} className="stack">
+            <label>
+              Email
+              <input type="email" value={email} required autoComplete="username"
+                onChange={(e) => setEmail(e.target.value)} disabled={!!challengeSession} />
+            </label>
+            {!challengeSession ? (
+              <label>
+                Password
+                <input type="password" value={password} required autoComplete="current-password"
+                  onChange={(e) => setPassword(e.target.value)} />
+              </label>
+            ) : (
+              <>
+                <p className="alert info" style={{ marginBottom: 0 }}>
+                  First sign-in: choose a new password with 10 or more characters, upper and lower case, and a number.
+                </p>
+                <label>
+                  New password
+                  <input type="password" value={newPassword} required minLength={10} autoComplete="new-password"
+                    onChange={(e) => setNewPassword(e.target.value)} />
+                </label>
+              </>
+            )}
+            {error && <p role="alert" className="alert" style={{ marginBottom: 0 }}>{error}</p>}
+            <button type="submit" disabled={busy}>
+              {busy ? "Please wait…" : challengeSession ? "Set password" : "Sign in"}
+            </button>
+          </form>
+        </div>
+        <p className="muted">Patients: go to the home page of this site instead.</p>
       </main>
     </div>
   );
