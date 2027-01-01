@@ -2,7 +2,7 @@ const AWS = require("aws-sdk");
 const { v4: uuidv4 } = require("uuid");
 const { authorize } = require("./auth");
 const { normalizeCard, getProfile } = require("./profile");
-const { PURPOSES, createVisit } = require("./visitlib");
+const { PURPOSES, createVisit, loadPurposes } = require("./visitlib");
 const { validatePinFormat, hashPin, verifyPin } = require("./pin");
 
 const dynamodb = new AWS.DynamoDB.DocumentClient();
@@ -54,11 +54,47 @@ async function audit(actor, action, cardNumber, detail) {
 const patientTypeFor = (category) =>
   ({ SELF_PAY: "CASH", HMO: "HMO", NHIA: "NHIA", CORPORATE: "HMO" }[category] || "CASH");
 
-// GET /visit-types   public list of purposes and fees
-function visitTypes() {
+// GET /visit-types   public list of purposes and the fees in force now
+async function visitTypes() {
+  const purposes = await loadPurposes(dynamodb, TABLE);
   return respond(200, {
-    purposes: Object.entries(PURPOSES).map(([key, p]) => ({ key, label: p.label, fee: p.fee })),
+    purposes: Object.entries(purposes).map(([key, p]) => ({ key, label: p.label, fee: p.fee })),
   });
+}
+
+// GET /config/fees  (any staff)   and   POST /config/fees  (supervisor only)
+async function feeConfig(event) {
+  if (event.httpMethod === "POST") {
+    const auth = authorize(event, [], respond); // an empty role list means supervisor only
+    if (auth.error) return auth.error;
+    const body = parse(event);
+    if (body === null || !body.fees || typeof body.fees !== "object") {
+      return respond(400, { error: "INVALID_BODY", message: "Send { fees: { PURPOSE_KEY: amount } }" });
+    }
+    const current = await loadPurposes(dynamodb, TABLE);
+    const fees = {};
+    for (const key of Object.keys(PURPOSES)) {
+      const v = body.fees[key] === undefined ? current[key].fee : body.fees[key];
+      if (!Number.isInteger(v) || v < 0 || v > 1000000) {
+        return respond(400, { error: "INVALID_FEE", message: `${PURPOSES[key].label}: enter a whole number of naira from 0 to 1,000,000` });
+      }
+      fees[key] = v;
+    }
+    const changes = {};
+    for (const key of Object.keys(fees)) if (fees[key] !== current[key].fee) changes[key] = { from: current[key].fee, to: fees[key] };
+    if (Object.keys(changes).length === 0) return respond(200, { success: true, unchanged: true });
+    await dynamodb
+      .put({
+        TableName: TABLE,
+        Item: { PK: "CONFIG#FEES", SK: "CONFIG", fees, updatedAt: new Date().toISOString(), updatedBy: auth.actor.id },
+      })
+      .promise();
+    await audit(auth.actor, "FEES_UPDATED", null, { changes });
+    return respond(200, { success: true, changes });
+  }
+  const auth = authorize(event, ["RECEPTION", "CASHIER", "VERIFICATION", "CLINICIAN", "RECORDS"], respond);
+  if (auth.error) return auth.error;
+  return visitTypes();
 }
 
 // POST /pin/set   public. Proof is the registration reference + date of birth. Only for a file
@@ -246,7 +282,9 @@ exports.handler = async (event) => {
   try {
     switch (event.resource) {
       case "/visit-types":
-        return visitTypes();
+        return await visitTypes();
+      case "/config/fees":
+        return await feeConfig(event);
       case "/pin/set":
         return await setPin(event);
       case "/visits":

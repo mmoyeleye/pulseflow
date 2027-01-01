@@ -1,12 +1,18 @@
 import { useEffect, useState } from "react";
 import { listMyActivity } from "../services/api";
+import { describe } from "../services/auditText";
+
+const ROLE_NAMES = {
+  RECEPTION: "Reception",
+  CASHIER: "Cashier",
+  VERIFICATION: "Insurance verification",
+  CLINICIAN: "Clinician",
+  RECORDS: "Records",
+  SUPERVISOR: "Supervisor",
+};
 
 const when = (iso) =>
-  new Date(iso).toLocaleString("en-NG", {
-    timeZone: "Africa/Lagos",
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
+  new Date(iso).toLocaleString("en-NG", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" });
 
 export default function MyAccount({ session }) {
   const [activity, setActivity] = useState(null);
@@ -30,44 +36,43 @@ export default function MyAccount({ session }) {
     };
   }, []);
 
-  const roles = session.groups.length ? session.groups.join(", ") : "No role assigned";
-
   return (
-    <section style={{ maxWidth: 760, margin: "0 auto" }}>
-      <h1>My account</h1>
-      <section aria-labelledby="profile-heading">
-        <h2 id="profile-heading">Profile</h2>
-        <dl style={{ display: "grid", gridTemplateColumns: "max-content 1fr", gap: "8px 16px" }}>
-          <dt>Name</dt>
-          <dd style={{ margin: 0 }}>{session.name || "Not provided"}</dd>
-          <dt>Email</dt>
-          <dd style={{ margin: 0 }}>{session.email}</dd>
-          <dt>Role</dt>
-          <dd style={{ margin: 0 }}>{roles}</dd>
+    <section className="stack" style={{ maxWidth: 760 }}>
+      <h2 style={{ marginBottom: 0 }}>My account</h2>
+      <div className="card">
+        <dl className="kv">
+          <dt>Name</dt><dd>{session.name || "Not provided"}</dd>
+          <dt>Email</dt><dd>{session.email}</dd>
+          <dt>Roles</dt>
+          <dd>
+            {session.groups.length
+              ? session.groups.map((g) => <span key={g} className="badge info" style={{ marginRight: 6 }}>{ROLE_NAMES[g] || g}</span>)
+              : "No role assigned"}
+          </dd>
         </dl>
-        {!session.groups.length && <p>Ask a supervisor to assign an operational role to your account.</p>}
-      </section>
+        {!session.groups.length && <p className="alert warn" style={{ marginTop: 12, marginBottom: 0 }}>Ask a supervisor to assign a role to your account.</p>}
+      </div>
 
-      <section aria-labelledby="activity-heading" style={{ marginTop: 28 }}>
-        <h2 id="activity-heading">My activity</h2>
-        <p>Recent actions recorded for your account.</p>
-        {error && <p role="alert" style={{ color: "#b91c1c" }}>{error}</p>}
-        {!activity && !error && <p>Loading activity…</p>}
-        {activity && activity.length === 0 && <p>No recorded activity yet.</p>}
+      <div className="card">
+        <h3>What I did recently</h3>
+        {error && <p role="alert" className="alert">{error}</p>}
+        {!activity && !error && <p className="muted">Loading…</p>}
+        {activity && activity.length === 0 && <p className="muted">Nothing recorded yet.</p>}
         {activity && activity.length > 0 && (
-          <ol style={{ display: "grid", gap: 12, paddingLeft: 24 }}>
-            {activity.map((item) => (
-              <li key={item.auditId}>
-                <strong>{item.action.replace(/_/g, " ")}</strong>
-                <div>{when(item.at)}</div>
-                {item.cardNumber && <div>Patient file: {item.cardNumber}</div>}
-                {item.detail && <div>{JSON.stringify(item.detail)}</div>}
-              </li>
-            ))}
-          </ol>
+          <ul className="timeline">
+            {activity.map((item) => {
+              const d = describe(item, session.id);
+              return (
+                <li key={item.auditId}>
+                  <div>{d.text}{item.cardNumber ? <span className="muted"> · file {item.cardNumber}</span> : null}</div>
+                  <div className="muted">{when(item.at)}</div>
+                </li>
+              );
+            })}
+          </ul>
         )}
-        {truncated && <p>Showing only the latest activity available. Older entries were omitted.</p>}
-      </section>
+        {truncated && <p className="muted">Showing only the latest activity. Older entries are not shown.</p>}
+      </div>
     </section>
   );
 }

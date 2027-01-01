@@ -110,6 +110,13 @@ async function patientProfile(event) {
   }
 }
 
+// Staff-only events (duplicate reviews, voids, PIN locks) are not shown to the patient
+const PATIENT_VISIBLE = [
+  "PROFILE_CREATED", "FILE_FEE_PAID", "FILE_FEE_EXEMPTED", "PATIENT_CHECKED_IN",
+  "PATIENT_CALLED", "VISIT_COMPLETED", "VISIT_FEE_PAID", "VISIT_COVERAGE_CONFIRMED",
+  "VISIT_FEE_WAIVED", "VISIT_BOOKED", "PIN_SET",
+];
+
 async function scanAll(tableName, params) {
   const items = [];
   let lastKey;
@@ -128,25 +135,33 @@ async function patientHistory(event) {
     const { profile } = account;
 
     const visits = await scanAll(ENCOUNTERS_TABLE, {
-      FilterExpression: "patientId = :patientId",
-      ExpressionAttributeValues: { ":patientId": profile.patientId },
+      // Only visit records: not the patient profile or pointer items, which carry patientId too
+      FilterExpression: "patientId = :patientId AND begins_with(PK, :dept) AND begins_with(SK, :visit)",
+      ExpressionAttributeValues: { ":patientId": profile.patientId, ":dept": "DEPT#", ":visit": "PATIENT#" },
       ProjectionExpression: "patientId, cardNumber, displayName, patientType, urgency, queueNumber, currentStage, #st, createdAt, lastUpdatedAt, visitRef, purposeLabel, paymentStatus, feeDue",
       ExpressionAttributeNames: { "#st": "status" },
     });
 
-    const audit = await scanAll(AUDIT_TABLE, {
-      FilterExpression: "cardNumber = :cardNumber",
-      ExpressionAttributeValues: { ":cardNumber": profile.cardNumber },
-      ProjectionExpression: "auditId, #at, actorId, action, cardNumber, detail",
-      ExpressionAttributeNames: { "#at": "at" },
-    });
+    // "action" and "at" are DynamoDB reserved words, so they must be aliased. The activity
+    // list is a bonus: if it fails, the visits still load.
+    let audit = [];
+    try {
+      audit = await scanAll(AUDIT_TABLE, {
+        FilterExpression: "cardNumber = :cardNumber",
+        ExpressionAttributeValues: { ":cardNumber": profile.cardNumber },
+        ProjectionExpression: "auditId, #at, actorId, #action, cardNumber, #detail",
+        ExpressionAttributeNames: { "#at": "at", "#action": "action", "#detail": "detail" },
+      });
+    } catch (auditError) {
+      console.error("PatientHistory audit read failed:", auditError);
+    }
 
     visits.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
     audit.sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
 
     return respond(200, {
       visits,
-      audit: audit.map((item) => ({
+      audit: audit.filter((item) => PATIENT_VISIBLE.includes(item.action)).map((item) => ({
         id: item.auditId,
         at: item.at,
         action: item.action,

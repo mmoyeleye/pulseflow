@@ -140,7 +140,7 @@ async function findVisit(raw) {
   if (/^GOPD-[A-Z0-9]{6}$/.test(key)) {
     const prof = await dynamodb.get({ TableName: TABLE, Key: { PK: `CARD#${key}`, SK: "PROFILE" } }).promise();
     if (!prof.Item) return null;
-    const today = new Date().toISOString().split("T")[0]; // same UTC day the queue uses
+    const today = lagosDate(); // same Lagos day the queue uses
     const res = await dynamodb
       .query({
         TableName: TABLE,

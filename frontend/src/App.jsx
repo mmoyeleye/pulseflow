@@ -8,6 +8,7 @@ import PatientAccount from "./components/PatientAccount";
 import PatientLanding from "./components/PatientLanding";
 import { getPatientSession } from "./services/auth";
 import "./App.css";
+import "./ui.css";
 
 export default function App() {
   const [tab, setTab] = useState("home");
@@ -22,25 +23,34 @@ export default function App() {
   const isStaff = window.location.pathname.startsWith("/staff");
   if (isStaff) return <StaffApp />;
 
+  // Main tabs first; the card-and-PIN routes are for patients without an email account
   const tabs = [
     { key: "home", label: "Home" },
+    { key: "account", label: patientSession ? "My dashboard" : "Sign in" },
     { key: "status", label: "Check my place" },
-    { key: "register", label: "Open my file" },
+    { key: "register", label: "Open a file" },
     { key: "file", label: "My file" },
-    { key: "book", label: "Book with card & PIN" },
-    { key: "account", label: patientSession ? "My dashboard" : "Patient sign in" },
+    { key: "book", label: "Book with PIN" },
   ];
 
   return (
     <div className="app">
-      <header style={{ display: "flex", gap: 8, padding: 12, justifyContent: "center", flexWrap: "wrap" }}>
-        {tabs.map((t) => (
-          <button key={t.key} onClick={() => setTab(t.key)}
-            style={{ fontWeight: tab === t.key ? "bold" : "normal" }}>
-            {t.label}
-          </button>
-        ))}
-      </header>
+      <nav className="topbar" aria-label="Main">
+        <div className="topbar-inner">
+          <span className="brand">PulseFlow</span>
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              className={"navtab" + (tab === t.key ? " active" : "")}
+              aria-current={tab === t.key ? "page" : undefined}
+              onClick={() => setTab(t.key)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </nav>
       {tab === "home" && <PatientLanding onNavigate={setTab} />}
       {tab === "status" && <PatientLookup />}
       {tab === "register" && <SelfRegister onNavigate={setTab} />}

@@ -639,6 +639,62 @@ Resources:
             RestApiId: !Ref HospitalQueueAPI
             Path: /patients/{id}/reset-pin
             Method: POST
+        FeesReadAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /config/fees
+            Method: GET
+        FeesUpdateAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /config/fees
+            Method: POST
+
+  # Emergency: register a patient with no file, list unlinked emergencies, link to a file later
+  EmergencyFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "hospital-queue-emergency-${Environment}"
+      CodeUri: backend/lambdas/emergency/
+      Handler: index.handler
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:Query
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+              Resource:
+                - !GetAtt EncountersTable.Arn
+                - !Sub "${EncountersTable.Arn}/index/GSI1"
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt AuditEventsTable.Arn
+      Events:
+        EmergencyRegisterAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /emergency
+            Method: POST
+        EmergencyOpenAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /emergency/open
+            Method: GET
+        EmergencyLinkAPI:
+          Type: Api
+          Properties:
+            RestApiId: !Ref HospitalQueueAPI
+            Path: /emergency/{ref}/link
+            Method: POST
 
   # Supervisor: view the audit log
   AuditLogFunction:
